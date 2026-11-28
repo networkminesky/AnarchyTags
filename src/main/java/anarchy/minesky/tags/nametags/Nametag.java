@@ -6,6 +6,7 @@ import anarchy.minesky.tags.entities.ClientTextDisplay;
 import anarchy.minesky.tags.entities.TextDisplayDefaults;
 import anarchy.minesky.tags.hook.TagsPlayerConfig;
 import anarchy.minesky.tags.hook.VoiceChatBridge;
+import anarchy.minesky.tags.voice.VoiceIconService;
 import anarchy.minesky.tags.nick.NickHideManager;
 import anarchy.minesky.tags.nick.NickHideMode;
 import anarchy.minesky.tags.util.BedrockUtil;
@@ -404,7 +405,9 @@ public class Nametag {
         StringBuilder key = new StringBuilder(128);
         for (String line : sourceLines) {
             String modified = line.replace("{player}", playerToken);
-            modified = modified.replace("{voiceicon}", VoiceChatBridge.iconFor(viewer, player));
+            String voiceIcon = VoiceChatBridge.iconFor(viewer, player);
+            modified = modified.replace("{voiceicon}", voiceIcon);
+            modified = VoiceIconService.applyAtvcIconPlaceholders(modified, voiceIcon);
             modified = PlaceholderHelper.apply(viewer, player, modified);
             if (!modified.isBlank()) {
                 if (!key.isEmpty()) {

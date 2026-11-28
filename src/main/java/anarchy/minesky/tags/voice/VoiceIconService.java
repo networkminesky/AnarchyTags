@@ -5,10 +5,15 @@ import anarchy.minesky.tags.config.NametagConfig;
 import anarchy.minesky.tags.hook.VoiceChatBridge;
 import org.bukkit.entity.Player;
 
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
 /**
  * Resolve ícone de voz via config (head_url / PAPI) e estado da API Simple Voice Chat.
  */
 public final class VoiceIconService {
+
+    private static final Pattern ATVC_ICON = Pattern.compile("(?i)%atvc_(?:icon|_)%");
 
     private VoiceIconService() {}
 
@@ -33,5 +38,13 @@ public final class VoiceIconService {
             case DISABLED -> config.getVoiceChatDisabled();
             case NOT_INSTALLED -> config.getVoiceChatNotInstalled();
         };
+    }
+
+    /** Substitui %atvc_icon% / %atvc_% antes do PAPI para respeitar o viewer da nametag. */
+    public static String applyAtvcIconPlaceholders(String text, String resolvedIcon) {
+        if (text == null || text.isEmpty()) {
+            return text == null ? "" : text;
+        }
+        return ATVC_ICON.matcher(text).replaceAll(Matcher.quoteReplacement(resolvedIcon == null ? "" : resolvedIcon));
     }
 }

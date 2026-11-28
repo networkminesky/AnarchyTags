@@ -51,7 +51,7 @@ public final class AtvcPlaceholderExpansion extends PlaceholderExpansion {
             return VoiceChatBridge.groupName(player);
         }
         if (params.isEmpty() || params.equals("_") || params.equalsIgnoreCase("icon")) {
-            return VoiceIconService.iconFor(null, player);
+            return VoiceChatBridge.iconFor(player, player);
         }
         return null;
     }

@@ -122,6 +122,11 @@ public final class VoiceChatBridge implements VoicechatPlugin {
                 instance.refreshPlayerVoiceIcon(player.getUniqueId());
             }
         }, 40L);
+        FoliaTasks.runOnEntityDelayed(instance.plugin, player, () -> {
+            if (player.isOnline()) {
+                instance.plugin.getNametagManager().refreshViewFor(player);
+            }
+        }, 40L);
     }
 
     public static void refreshAllVoiceIcons() {
@@ -152,6 +157,24 @@ public final class VoiceChatBridge implements VoicechatPlugin {
 
     public static boolean isAddonRegistered() {
         return registered.get();
+    }
+
+    /** Jogador com o mod Simple Voice Chat instalado (lado cliente). */
+    public static boolean hasClientInstalled(Player player) {
+        if (player == null) {
+            return false;
+        }
+        if (instance != null) {
+            instance.ensureServerApi();
+        } else {
+            ensureReady(AnarchyTags.getInstance());
+        }
+        VoicechatServerApi api = instance != null ? instance.serverApi : null;
+        if (api == null) {
+            return false;
+        }
+        VoicechatConnection connection = api.getConnectionOf(player.getUniqueId());
+        return connection != null && connection.isInstalled();
     }
 
     public static boolean isTalking(UUID playerId) {
@@ -254,6 +277,9 @@ public final class VoiceChatBridge implements VoicechatPlugin {
         if (!config.isVoiceChatEnabled()) {
             return "";
         }
+        if (viewer != null && !hasClientInstalled(viewer)) {
+            return "";
+        }
         if (config.isVoiceChatUsePlaceholder()) {
             String external = resolveExternalPlaceholder(target, config.getVoiceChatPlaceholder());
             if (external != null) {
@@ -346,6 +372,10 @@ public final class VoiceChatBridge implements VoicechatPlugin {
                 clearTalking(playerId);
             }
             notifyIfIconChanged(playerId);
+            Player viewer = Bukkit.getPlayer(playerId);
+            if (viewer != null && viewer.isOnline()) {
+                plugin.getNametagManager().refreshViewFor(viewer);
+            }
         });
         registration.registerEvent(JoinGroupEvent.class, event -> {
             if (event.getConnection() != null && event.getConnection().getPlayer() != null) {
@@ -404,7 +434,7 @@ public final class VoiceChatBridge implements VoicechatPlugin {
         if (player == null || !player.isOnline()) {
             return;
         }
-        String key = iconFor(null, player);
+        String key = resolveState(player).name();
         String previous = lastIconKey.put(playerId, key);
         if (Objects.equals(previous, key)) {
             return;
