@@ -8,8 +8,8 @@ import anarchy.minesky.tags.util.FoliaTasks;
 import com.destroystokyo.paper.profile.PlayerProfile;
 import com.destroystokyo.paper.profile.ProfileProperty;
 import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
+import anarchy.minesky.tags.utils.TagChatTheme;
 import net.kyori.adventure.text.Component;
-import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 
@@ -227,10 +227,10 @@ public final class NickHideManager {
         long minutes = (totalSeconds % 3600L) / 60L;
         long seconds = totalSeconds % 60L;
         if (hours > 0) {
-            return hours + "h " + minutes + "min " + seconds + "s";
+            return hours + "h " + minutes + "m " + seconds + "s";
         }
         if (minutes > 0) {
-            return minutes + "min " + seconds + "s";
+            return minutes + "m " + seconds + "s";
         }
         return seconds + "s";
     }
@@ -335,7 +335,7 @@ public final class NickHideManager {
 
     private void expireObfuscated(Player player) {
         setMode(player, NickHideMode.OFF);
-        player.sendMessage(Component.text("O tempo de nick ofuscado acabou por hoje.", NamedTextColor.RED));
+        player.sendMessage(TagChatTheme.danger("Tempo esgotado", "Nick ofuscado encerrado por hoje"));
     }
 
     private void maybeWarn(Player player) {
@@ -354,9 +354,10 @@ public final class NickHideManager {
         }
         runtime.warned = true;
         flushQuota(player.getUniqueId(), true);
-        player.sendMessage(Component.text(
-                "Atenção: faltam " + formatDuration(remaining) + " de nick ofuscado hoje.",
-                NamedTextColor.GOLD
+        player.sendMessage(TagChatTheme.warningWithTime(
+                "Restam ",
+                formatDuration(remaining),
+                " de nick ofuscado"
         ));
     }
 

@@ -3,8 +3,8 @@ package anarchy.minesky.tags.command;
 import anarchy.minesky.tags.AnarchyTags;
 import anarchy.minesky.tags.nick.NickHideManager;
 import anarchy.minesky.tags.nick.NickHideMode;
+import anarchy.minesky.tags.utils.TagChatTheme;
 import net.kyori.adventure.text.Component;
-import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.Bukkit;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
@@ -29,33 +29,26 @@ public final class EsconderNickCommand implements CommandExecutor, TabCompleter 
     @Override
     public boolean onCommand(@NotNull CommandSender sender, @NotNull Command command, @NotNull String label, @NotNull String[] args) {
         if (!(sender instanceof Player player)) {
-            sender.sendMessage(Component.text("Somente jogadores.", NamedTextColor.RED));
+            sender.sendMessage(TagChatTheme.danger("Somente jogadores", "Este comando só pode ser usado in-game"));
             return true;
         }
 
         if (args.length == 0) {
             if (!player.hasPermission(NickHideManager.PERM_OBFUSCATED)) {
-                player.sendMessage(Component.text("Sem permissão para ofuscar nick.", NamedTextColor.RED));
+                player.sendMessage(TagChatTheme.danger("Sem permissão", "Você não pode ofuscar o nick"));
                 return true;
             }
             if (plugin.getNickHideManager().getMode(player) == NickHideMode.FULL_HIDDEN) {
-                player.sendMessage(Component.text("Desative o modo invisível antes de ofuscar.", NamedTextColor.RED));
+                player.sendMessage(TagChatTheme.warning("Modo invisível", "Desative antes de ofuscar o nick"));
                 return true;
             }
             var result = plugin.getNickHideManager().toggleObfuscated(player);
             player.sendMessage(switch (result) {
-                case ENABLED -> Component.text(
-                        "Nick ofuscado ativado: só o nick aparece (&k). Prefixo, dinheiro e clã ocultos."
-                                + remainingSuffix(player),
-                        NamedTextColor.GREEN);
-                case DISABLED -> Component.text(
-                        "Nick ofuscado desativado — skin restaurada." + remainingSuffix(player),
-                        NamedTextColor.YELLOW);
-                case QUOTA_EXHAUSTED -> Component.text(
-                        "Você já usou o tempo de nick ofuscado de hoje.",
-                        NamedTextColor.RED);
-                case FULL_HIDDEN -> Component.text("Desative o modo invisível antes de ofuscar.", NamedTextColor.RED);
-                case DENIED -> Component.text("Não foi possível alterar o nick ofuscado.", NamedTextColor.RED);
+                case ENABLED -> obfuscatedEnabled(player);
+                case DISABLED -> obfuscatedDisabled(player);
+                case QUOTA_EXHAUSTED -> TagChatTheme.danger("Tempo esgotado", "Cota diária de nick ofuscado esgotada");
+                case FULL_HIDDEN -> TagChatTheme.warning("Modo invisível", "Desative antes de ofuscar o nick");
+                case DENIED -> TagChatTheme.danger("Erro", "Não foi possível alterar o nick ofuscado");
             });
             return true;
         }
@@ -63,13 +56,13 @@ public final class EsconderNickCommand implements CommandExecutor, TabCompleter 
         String sub = args[0].toLowerCase(Locale.ROOT);
         if (sub.equals("habilitar")) {
             if (!sender.hasPermission(NickHideManager.PERM_INVISIBLE)) {
-                player.sendMessage(Component.text("Sem permissão para esse modo.", NamedTextColor.RED));
+                player.sendMessage(TagChatTheme.danger("Sem permissão", "Você não pode usar esse modo"));
                 return true;
             }
             boolean enabled = plugin.getNickHideManager().toggleNickLine(player);
             player.sendMessage(enabled
-                    ? Component.text("Linha do nick na tag habilitada.", NamedTextColor.GREEN)
-                    : Component.text("Linha do nick na tag desabilitada (prefixo, economia e clãs permanecem).", NamedTextColor.YELLOW));
+                    ? TagChatTheme.positive("Nick na tag", "Linha habilitada")
+                    : TagChatTheme.warning("Nick na tag", "Linha desabilitada, prefixo e clã permanecem"));
             return true;
         }
 
@@ -77,37 +70,38 @@ public final class EsconderNickCommand implements CommandExecutor, TabCompleter 
             Player target = player;
             if (args.length >= 2) {
                 if (!player.hasPermission(NickHideManager.PERM_INVISIBLE_OTHERS)) {
-                    player.sendMessage(Component.text("Sem permissão para alterar tags de outros jogadores.", NamedTextColor.RED));
+                    player.sendMessage(TagChatTheme.danger("Sem permissão", "Você não pode alterar tags de outros"));
                     return true;
                 }
                 target = Bukkit.getPlayerExact(args[1]);
                 if (target == null) {
-                    player.sendMessage(Component.text("Jogador não encontrado.", NamedTextColor.RED));
+                    player.sendMessage(TagChatTheme.danger("Jogador não encontrado", "Verifique o nome e tente de novo"));
                     return true;
                 }
             } else if (!player.hasPermission(NickHideManager.PERM_INVISIBLE)) {
-                player.sendMessage(Component.text("Sem permissão para modo invisível.", NamedTextColor.RED));
+                player.sendMessage(TagChatTheme.danger("Sem permissão", "Você não pode usar o modo invisível"));
                 return true;
             }
 
             if (!plugin.getNickHideManager().toggleInvisible(player, target)) {
-                player.sendMessage(Component.text("Não foi possível alterar o modo invisível.", NamedTextColor.RED));
+                player.sendMessage(TagChatTheme.danger("Erro", "Não foi possível alterar o modo invisível"));
                 return true;
             }
             boolean hidden = plugin.getNickHideManager().getMode(target) == NickHideMode.FULL_HIDDEN;
             if (target.getUniqueId().equals(player.getUniqueId())) {
                 player.sendMessage(hidden
-                        ? Component.text("Sua tag foi ocultada.", NamedTextColor.GREEN)
-                        : Component.text("Sua tag voltou ao normal.", NamedTextColor.YELLOW));
+                        ? TagChatTheme.positive("Tag oculta", "Sua nametag foi escondida")
+                        : TagChatTheme.warning("Tag visível", "Sua nametag voltou ao normal"));
             } else {
+                String name = target.getName();
                 player.sendMessage(hidden
-                        ? Component.text("Tag de " + target.getName() + " ocultada.", NamedTextColor.GREEN)
-                        : Component.text("Tag de " + target.getName() + " restaurada.", NamedTextColor.YELLOW));
+                        ? TagChatTheme.lineWithValue("Tag oculta", TagChatTheme.POSITIVE, "Nametag de ", name, " escondida")
+                        : TagChatTheme.lineWithValue("Tag visível", TagChatTheme.WARNING, "Nametag de ", name, " restaurada"));
             }
             return true;
         }
 
-        player.sendMessage(Component.text("Uso: /escondernick | habilitar | invisivel [jogador]", NamedTextColor.RED));
+        player.sendMessage(TagChatTheme.accent("Uso", "/escondernick | habilitar | invisivel [jogador]"));
         return true;
     }
 
@@ -136,10 +130,31 @@ public final class EsconderNickCommand implements CommandExecutor, TabCompleter 
         return List.of();
     }
 
-    private String remainingSuffix(Player player) {
-        if (plugin.getNickHideManager().isUnlimited(player)) {
-            return "";
+    private Component obfuscatedEnabled(Player player) {
+        NickHideManager manager = plugin.getNickHideManager();
+        if (manager.isUnlimited(player)) {
+            return TagChatTheme.positive("Nick ofuscado ativado", "Prefixo e clã ocultos");
         }
-        return " Restam " + NickHideManager.formatDuration(plugin.getNickHideManager().remainingMillis(player)) + " hoje.";
+        return TagChatTheme.lineWithValue(
+                "Nick ofuscado ativado",
+                TagChatTheme.POSITIVE,
+                "Prefixo e clã ocultos (",
+                NickHideManager.formatDuration(manager.remainingMillis(player)),
+                ")"
+        );
+    }
+
+    private Component obfuscatedDisabled(Player player) {
+        NickHideManager manager = plugin.getNickHideManager();
+        if (manager.isUnlimited(player)) {
+            return TagChatTheme.warning("Nick ofuscado desativado", "Skin restaurada");
+        }
+        return TagChatTheme.lineWithValue(
+                "Nick ofuscado desativado",
+                TagChatTheme.WARNING,
+                "Skin restaurada, restam ",
+                NickHideManager.formatDuration(manager.remainingMillis(player)),
+                " hoje"
+        );
     }
 }

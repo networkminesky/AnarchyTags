@@ -3,8 +3,7 @@ package anarchy.minesky.tags.command;
 import anarchy.minesky.tags.AnarchyTags;
 import anarchy.minesky.tags.debug.PacketMetrics;
 import anarchy.minesky.tags.debug.TagsDebugReport;
-import net.kyori.adventure.text.Component;
-import net.kyori.adventure.text.format.NamedTextColor;
+import anarchy.minesky.tags.utils.TagChatTheme;
 import org.bukkit.Bukkit;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
@@ -29,45 +28,59 @@ public class AnarchyTagsCommand implements CommandExecutor, TabCompleter {
     @Override
     public boolean onCommand(@NotNull CommandSender sender, @NotNull Command command, @NotNull String label, @NotNull String[] args) {
         if (args.length == 0) {
-            sender.sendMessage(Component.text(
-                    "AnarchyTags v" + plugin.getPluginMeta().getVersion() + " — estilo DisplayTags (Folia 26.3)",
-                    NamedTextColor.AQUA
+            sender.sendMessage(TagChatTheme.lineWithValue(
+                    "AnarchyTags",
+                    TagChatTheme.ACCENT,
+                    "v",
+                    plugin.getPluginMeta().getVersion(),
+                    " — /" + label + " reload | debug [jogador|reset]"
             ));
-            sender.sendMessage(Component.text("Uso: /" + label + " reload | debug [jogador|reset]", NamedTextColor.GRAY));
             return true;
         }
 
         if (args[0].equalsIgnoreCase("reload")) {
             if (!sender.hasPermission("anarchytags.admin")) {
-                sender.sendMessage(Component.text("Sem permissão.", NamedTextColor.RED));
+                sender.sendMessage(TagChatTheme.danger("Sem permissão", "Requer anarchytags.admin"));
                 return true;
             }
             long start = System.currentTimeMillis();
             boolean ok = plugin.reloadPlugin();
             long ms = System.currentTimeMillis() - start;
             if (ok) {
-                sender.sendMessage(Component.text("AnarchyTags recarregado (" + ms + "ms).", NamedTextColor.GREEN));
+                sender.sendMessage(TagChatTheme.lineWithValue(
+                        "Recarregado",
+                        TagChatTheme.POSITIVE,
+                        "AnarchyTags em ",
+                        ms + "ms",
+                        ""
+                ));
             } else {
-                sender.sendMessage(Component.text("Erro ao recarregar — veja o console.", NamedTextColor.RED));
+                sender.sendMessage(TagChatTheme.danger("Erro ao recarregar", "Veja o console do servidor"));
             }
             return true;
         }
 
         if (args[0].equalsIgnoreCase("debug")) {
             if (!sender.hasPermission("anarchytags.admin")) {
-                sender.sendMessage(Component.text("Sem permissão.", NamedTextColor.RED));
+                sender.sendMessage(TagChatTheme.danger("Sem permissão", "Requer anarchytags.admin"));
                 return true;
             }
             if (args.length >= 2 && args[1].equalsIgnoreCase("reset")) {
                 PacketMetrics.reset();
-                sender.sendMessage(Component.text("Contadores de pacotes zerados.", NamedTextColor.GREEN));
+                sender.sendMessage(TagChatTheme.positive("Contadores zerados", "Métricas de pacotes reiniciadas"));
                 return true;
             }
             Player focus = null;
             if (args.length >= 2) {
                 focus = Bukkit.getPlayer(args[1]);
                 if (focus == null) {
-                    sender.sendMessage(Component.text("Jogador não encontrado: " + args[1], NamedTextColor.RED));
+                    sender.sendMessage(TagChatTheme.lineWithValue(
+                            "Jogador não encontrado",
+                            TagChatTheme.DANGER,
+                            "",
+                            args[1],
+                            ""
+                    ));
                     return true;
                 }
             }
@@ -75,7 +88,7 @@ public class AnarchyTagsCommand implements CommandExecutor, TabCompleter {
             return true;
         }
 
-        sender.sendMessage(Component.text("Uso: /" + label + " reload | debug [jogador|reset]", NamedTextColor.YELLOW));
+        sender.sendMessage(TagChatTheme.accent("Uso", "/" + label + " reload | debug [jogador|reset]"));
         return true;
     }
 

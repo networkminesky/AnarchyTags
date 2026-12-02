@@ -6,9 +6,9 @@ import anarchy.minesky.tags.hook.VoiceChatBridge;
 import anarchy.minesky.tags.nametags.Nametag;
 import anarchy.minesky.tags.nametags.NametagManager;
 import anarchy.minesky.tags.sorting.TabOrder;
+import anarchy.minesky.tags.utils.TagChatTheme;
 import anarchy.minesky.tags.utils.handlers.NametagHandler;
 import net.kyori.adventure.text.Component;
-import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.Bukkit;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
@@ -30,27 +30,27 @@ public final class TagsDebugReport {
         int viewerReady = countViewerReady(manager);
         int packetsReady = countPacketsReady(manager);
 
-        sender.sendMessage(Component.text("—— AnarchyTags Debug ——", NamedTextColor.AQUA));
-        sender.sendMessage(line("Online", online + " | nametags=" + nametags
+        sender.sendMessage(TagChatTheme.section("AnarchyTags Debug"));
+        sender.sendMessage(TagChatTheme.debugLine("Online", online + " | nametags=" + nametags
                 + " | viewerReady=" + viewerReady + " | packetsReady=" + packetsReady));
 
-        sender.sendMessage(Component.text("Pacotes (desde último reset ou boot):", NamedTextColor.GOLD));
-        sender.sendMessage(line("Total", String.valueOf(PacketMetrics.totalPackets())));
-        sender.sendMessage(line("Teams", PacketMetrics.teamPackets()
+        sender.sendMessage(TagChatTheme.section("Pacotes"));
+        sender.sendMessage(TagChatTheme.debugLine("Total", String.valueOf(PacketMetrics.totalPackets())));
+        sender.sendMessage(TagChatTheme.debugLine("Teams", PacketMetrics.teamPackets()
                 + " (enviados=" + PacketMetrics.teamEnsureSentCount()
                 + ", ignorados=" + PacketMetrics.teamEnsureSkippedCount() + ")"));
-        sender.sendMessage(line("Display", "spawn=" + PacketMetrics.displaySpawn()
+        sender.sendMessage(TagChatTheme.debugLine("Display", "spawn=" + PacketMetrics.displaySpawn()
                 + " meta=" + PacketMetrics.displayMetadata()
                 + " destroy=" + PacketMetrics.displayDestroy()
                 + " mount=" + PacketMetrics.displayMount()
                 + " tp=" + PacketMetrics.displayTeleport()));
 
-        sender.sendMessage(line("Voice chat", VoiceChatBridge.debugLine(focus != null ? focus : (sender instanceof Player p ? p : null))));
+        sender.sendMessage(TagChatTheme.debugLine("Voice chat", VoiceChatBridge.debugLine(focus != null ? focus : (sender instanceof Player p ? p : null))));
 
-        sender.sendMessage(Component.text("Tab / sorting:", NamedTextColor.GOLD));
-        sender.sendMessage(line("Fila pending", String.valueOf(tab.pendingSize())));
-        sender.sendMessage(line("Full sync", tab.fullSyncCount() + " | cache times=" + tab.sortCacheSize()));
-        sender.sendMessage(line("Times ativos", NametagHandler.trackedAssignmentCount()
+        sender.sendMessage(TagChatTheme.section("Tab / sorting"));
+        sender.sendMessage(TagChatTheme.debugLine("Fila pending", String.valueOf(tab.pendingSize())));
+        sender.sendMessage(TagChatTheme.debugLine("Full sync", tab.fullSyncCount() + " | cache times=" + tab.sortCacheSize()));
+        sender.sendMessage(TagChatTheme.debugLine("Times ativos", NametagHandler.trackedAssignmentCount()
                 + " (pares viewer→alvo)"));
 
         int activeDisplays = 0;
@@ -59,7 +59,7 @@ public final class TagsDebugReport {
             activeViewers += tag.getViewerCount();
             activeDisplays += tag.getSpawnedViewerCount();
         }
-        sender.sendMessage(line("Tags 3D agora", "viewers=" + activeViewers + " | displays spawnados=" + activeDisplays));
+        sender.sendMessage(TagChatTheme.debugLine("Tags 3D", "viewers=" + activeViewers + " | displays=" + activeDisplays));
 
         if (focus == null && sender instanceof Player p) {
             focus = p;
@@ -68,23 +68,20 @@ public final class TagsDebugReport {
         if (focus != null) {
             sendPlayerSection(plugin, sender, focus, manager, tab);
         } else {
-            sender.sendMessage(Component.text("Jogadores (resumo):", NamedTextColor.GOLD));
+            sender.sendMessage(TagChatTheme.section("Jogadores"));
             for (Player player : Bukkit.getOnlinePlayers()) {
                 Nametag tag = manager.get(player);
                 String sort = tab.sortTeamFor(player.getUniqueId());
                 int weight = LuckPermsHook.effectiveSortWeight(player.getUniqueId());
                 int viewers = tag == null ? 0 : tag.getViewerCount();
-                sender.sendMessage(Component.text(
-                        " • " + player.getName()
-                                + " | peso=" + weight
-                                + " | viewers=" + viewers
-                                + " | time=" + abbreviate(sort, 28),
-                        NamedTextColor.GRAY
+                sender.sendMessage(TagChatTheme.debugLine(
+                        player.getName(),
+                        "peso=" + weight + " | viewers=" + viewers + " | time=" + abbreviate(sort, 28)
                 ));
             }
         }
 
-        sender.sendMessage(Component.text("Use /atags debug reset para zerar contadores.", NamedTextColor.DARK_GRAY));
+        sender.sendMessage(TagChatTheme.line("Dica", TagChatTheme.MUTED, "/atags debug reset para zerar contadores"));
     }
 
     private static void sendPlayerSection(
@@ -95,32 +92,32 @@ public final class TagsDebugReport {
             TabOrder tab
     ) {
         UUID id = focus.getUniqueId();
-        sender.sendMessage(Component.text("Jogador: " + focus.getName(), NamedTextColor.YELLOW));
+        sender.sendMessage(TagChatTheme.lineWithValue("Jogador", TagChatTheme.ACCENT, "", focus.getName(), ""));
 
-        sender.sendMessage(line("Estado",
+        sender.sendMessage(TagChatTheme.debugLine("Estado",
                 "viewerReady=" + manager.isViewerReady(focus)
                         + " | packetsReady=" + manager.isPacketsReady(focus)
                         + " | esconderNick=" + plugin.getNickHideManager().getMode(focus).configId()));
 
         long waitMs = manager.millisUntilPacketsReady(focus);
         if (waitMs > 0) {
-            sender.sendMessage(line("Pacotes em", waitMs + "ms"));
+            sender.sendMessage(TagChatTheme.debugLine("Pacotes em", waitMs + "ms"));
         }
 
-        sender.sendMessage(line("LuckPerms",
+        sender.sendMessage(TagChatTheme.debugLine("LuckPerms",
                 "peso=" + LuckPermsHook.effectiveSortWeight(id)
                         + " | primary=" + LuckPermsHook.primaryGroup(id)));
 
         String sortTeam = tab.sortTeamFor(id);
-        sender.sendMessage(line("Tab team", sortTeam == null ? "(ainda não calculado)" : sortTeam));
+        sender.sendMessage(TagChatTheme.debugLine("Tab team", sortTeam == null ? "(ainda não calculado)" : sortTeam));
 
-        sender.sendMessage(line("Voice", VoiceChatBridge.debugLine(focus)));
+        sender.sendMessage(TagChatTheme.debugLine("Voice", VoiceChatBridge.debugLine(focus)));
 
         Nametag own = manager.get(focus);
         if (own == null) {
-            sender.sendMessage(line("Nametag", "não registrada"));
+            sender.sendMessage(TagChatTheme.debugLine("Nametag", "não registrada"));
         } else {
-            sender.sendMessage(line("Sua tag 3D",
+            sender.sendMessage(TagChatTheme.debugLine("Tag 3D",
                     "viewers=" + own.getViewerCount()
                             + " | spawned=" + own.getSpawnedViewerCount()
                             + " | entityId=" + own.getDisplayEntityId()));
@@ -128,9 +125,9 @@ public final class TagsDebugReport {
 
         int seeing = NametagHandler.assignmentsForViewer(id);
         int shownTo = NametagHandler.assignmentsForTarget(id);
-        sender.sendMessage(line("Scoreboard", "vê times de " + seeing + " jogadores | outros veem seu time: " + shownTo));
+        sender.sendMessage(TagChatTheme.debugLine("Scoreboard", "vê times de " + seeing + " jogadores | outros veem seu time: " + shownTo));
 
-        sender.sendMessage(Component.text("Tags que você vê (spawn ativo):", NamedTextColor.GOLD));
+        sender.sendMessage(TagChatTheme.section("Tags visíveis"));
         List<String> visible = new ArrayList<>();
         for (Nametag tag : manager.getAll()) {
             Player owner = tag.getPlayer();
@@ -142,9 +139,9 @@ public final class TagsDebugReport {
             }
         }
         if (visible.isEmpty()) {
-            sender.sendMessage(Component.text(" (nenhuma)", NamedTextColor.GRAY));
+            sender.sendMessage(TagChatTheme.debugLine("Nenhuma", "—"));
         } else {
-            sender.sendMessage(Component.text(" " + String.join(", ", visible), NamedTextColor.WHITE));
+            sender.sendMessage(TagChatTheme.debugLine("Ativas", String.join(", ", visible)));
         }
     }
 
@@ -166,11 +163,6 @@ public final class TagsDebugReport {
             }
         }
         return count;
-    }
-
-    private static Component line(String label, String value) {
-        return Component.text(" " + label + ": ", NamedTextColor.GRAY)
-                .append(Component.text(value, NamedTextColor.WHITE));
     }
 
     private static String abbreviate(String text, int max) {
