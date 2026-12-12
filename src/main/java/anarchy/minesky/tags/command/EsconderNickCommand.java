@@ -83,11 +83,12 @@ public final class EsconderNickCommand implements CommandExecutor, TabCompleter 
                 return true;
             }
 
-            if (!plugin.getNickHideManager().toggleInvisible(player, target)) {
+            NickHideMode newMode = plugin.getNickHideManager().toggleInvisibleMode(player, target);
+            if (newMode == null) {
                 player.sendMessage(TagChatTheme.danger("Erro", "Não foi possível alterar o modo invisível"));
                 return true;
             }
-            boolean hidden = plugin.getNickHideManager().getMode(target) == NickHideMode.FULL_HIDDEN;
+            boolean hidden = newMode == NickHideMode.FULL_HIDDEN;
             if (target.getUniqueId().equals(player.getUniqueId())) {
                 player.sendMessage(hidden
                         ? TagChatTheme.positive("Tag oculta", "Sua nametag foi escondida")

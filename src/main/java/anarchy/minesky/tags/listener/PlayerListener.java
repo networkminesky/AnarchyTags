@@ -1,9 +1,13 @@
 package anarchy.minesky.tags.listener;
 
 import anarchy.minesky.tags.AnarchyTags;
+import anarchy.minesky.tags.hook.VoiceChatBridge;
 import anarchy.minesky.tags.nametags.Nametag;
 import anarchy.minesky.tags.nametags.NametagManager;
 import anarchy.minesky.tags.nametags.PlayerConfigPreferenceWatcher;
+import anarchy.minesky.tags.region.RegionSnapshot;
+import anarchy.minesky.tags.util.FoliaTasks;
+import anarchy.minesky.tags.utils.handlers.NametagHandler;
 import io.papermc.paper.event.player.PlayerClientLoadedWorldEvent;
 import io.papermc.paper.event.player.PlayerTrackEntityEvent;
 import io.papermc.paper.event.player.PlayerUntrackEntityEvent;
@@ -13,10 +17,14 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.PlayerDeathEvent;
-import org.bukkit.event.player.*;
-import anarchy.minesky.tags.util.FoliaTasks;
-import anarchy.minesky.tags.hook.VoiceChatBridge;
-import anarchy.minesky.tags.utils.handlers.NametagHandler;
+import org.bukkit.event.player.PlayerChangedWorldEvent;
+import org.bukkit.event.player.PlayerGameModeChangeEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.player.PlayerRespawnEvent;
+import org.bukkit.event.player.PlayerTeleportEvent;
+import org.bukkit.event.player.PlayerToggleSneakEvent;
+
+import java.util.UUID;
 
 public class PlayerListener implements Listener {
 
@@ -49,8 +57,8 @@ public class PlayerListener implements Listener {
     }
 
     /**
-     * Disparado quando o jogador começa a ver outro jogador (após RTP, chunk load, etc.)
-     * Essencial para o Folia não perder pacotes de entidades montadas.
+     * Disparado quando o jogador começa a ver outro jogador (após RTP, chunk load, etc.).
+     * A visibilidade entra aqui, sempre na região dona do target.
      */
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onPlayerTrackEntity(PlayerTrackEntityEvent event) {
@@ -61,36 +69,42 @@ public class PlayerListener implements Listener {
             return;
         }
         Player viewer = event.getPlayer();
-        if (viewer.getUniqueId().equals(target.getUniqueId())) {
+        UUID viewerId = viewer.getUniqueId();
+        UUID targetId = target.getUniqueId();
+        if (viewerId.equals(targetId)) {
             return;
         }
 
-        Nametag tag = nametagManager.get(target);
-        if (tag == null) {
-            return;
-        }
+        // Passou a rastrear: o display só pode nascer a partir daqui.
+        nametagManager.setTracked(viewerId, targetId, true);
 
         // Executa na thread da região do TARGET com delay de 2 ticks
-        // para dar tempo do cliente do viewer criar a entidade do player (veículo)
+        // para dar tempo do cliente do viewer criar a entidade do player (veículo).
         FoliaTasks.runOnEntityDelayed(plugin, target, () -> {
-            if (!target.isOnline() || !viewer.isOnline()) {
+            if (!plugin.isEnabled()) {
                 return;
             }
-            if (!target.getWorld().equals(viewer.getWorld())) {
+            // Untrack pode ter chegado durante o delay: não re-spawnar.
+            if (Boolean.FALSE.equals(nametagManager.trackingState(viewerId, targetId))) {
                 return;
             }
-            long maxDistSq = (long) tag.getVisibilityDistance() * tag.getVisibilityDistance();
-            if (!tag.canShowTo(viewer, maxDistSq)) {
+            Nametag tag = nametagManager.get(target);
+            if (tag == null || tag.isDisposed()) {
                 return;
             }
-            // Força reset para garantir que monte limpo
-            tag.hide(viewer);
-            tag.show(viewer);
+            RegionSnapshot viewerSnapshot = nametagManager.snapshots().get(viewerId);
+            if (viewerSnapshot == null || !tag.canShowTo(viewerSnapshot)) {
+                return;
+            }
+            // Força reset para garantir que monte limpo.
+            tag.hide(viewerId);
+            tag.show(viewerSnapshot);
         }, 2L);
     }
 
     /**
      * Disparado quando o jogador deixa de ver o outro (descarregou chunk / teleporte).
+     * O hide é roteado para a região dona do target.
      */
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onPlayerUntrackEntity(PlayerUntrackEntityEvent event) {
@@ -100,20 +114,26 @@ public class PlayerListener implements Listener {
         if (!(event.getEntity() instanceof Player target)) {
             return;
         }
-        Player viewer = event.getPlayer();
-        Nametag tag = nametagManager.get(target);
-        if (tag != null) {
-            tag.hide(viewer);
-        }
+        UUID viewerId = event.getPlayer().getUniqueId();
+        UUID targetId = target.getUniqueId();
+        nametagManager.setTracked(viewerId, targetId, false);
+        FoliaTasks.runOnEntity(plugin, target, () -> {
+            if (!plugin.isEnabled()) {
+                return;
+            }
+            Nametag tag = nametagManager.get(target);
+            if (tag != null) {
+                tag.hide(viewerId);
+            }
+        });
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onPlayerQuit(PlayerQuitEvent event) {
         Player player = event.getPlayer();
         nametagManager.clearViewerReady(player);
-        if (plugin.config().getNametagConfig().isEnabled()) {
-            nametagManager.remove(player);
-        }
+        // remove() limpa também o RegionSnapshot, mesmo com nametags desativadas.
+        nametagManager.remove(player);
         NametagHandler.clearViewer(player);
         preferenceWatcher.forget(player);
         plugin.getScoreboardUpdateTask().forget(player);
@@ -127,10 +147,22 @@ public class PlayerListener implements Listener {
         if (!plugin.config().getNametagConfig().isEnabled()) {
             return;
         }
-        Nametag nametag = nametagManager.get(event.getEntity());
+        // PlayerDeathEvent roda na região dona.
+        Player player = event.getEntity();
+        nametagManager.captureSnapshot(player);
+        Nametag nametag = nametagManager.get(player);
         if (nametag != null) {
-            FoliaTasks.runOnEntity(plugin, event.getEntity(), nametag::hideForAll);
+            nametag.hideForAll();
         }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onPlayerRespawn(PlayerRespawnEvent event) {
+        if (!plugin.config().getNametagConfig().isEnabled()) {
+            return;
+        }
+        Player player = event.getPlayer();
+        FoliaTasks.runOnEntity(plugin, player, () -> nametagManager.onPlayerRespawn(player));
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -154,17 +186,18 @@ public class PlayerListener implements Listener {
         if (!plugin.config().getNametagConfig().isEnabled()) {
             return;
         }
-        Nametag nametag = nametagManager.get(event.getPlayer());
+        // Evento roda na região dona.
+        Player player = event.getPlayer();
+        nametagManager.captureSnapshot(player);
+        Nametag nametag = nametagManager.get(player);
         if (nametag == null) {
             return;
         }
-        FoliaTasks.runOnEntity(plugin, event.getPlayer(), () -> {
-            if (event.getNewGameMode() == GameMode.SPECTATOR) {
-                nametag.hideForAll();
-            } else if (event.getPlayer().getPreviousGameMode() == GameMode.SPECTATOR) {
-                nametag.updateVisibilityForAll();
-            }
-        });
+        if (event.getNewGameMode() == GameMode.SPECTATOR) {
+            nametag.hideForAll();
+        } else if (player.getPreviousGameMode() == GameMode.SPECTATOR) {
+            nametag.updateVisibilityForAll();
+        }
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -172,14 +205,13 @@ public class PlayerListener implements Listener {
         if (!plugin.config().getNametagConfig().isEnabled()) {
             return;
         }
-
         Player player = event.getPlayer();
+        nametagManager.captureSnapshot(player);
         Nametag nametag = nametagManager.get(player);
         if (nametag == null) {
             return;
         }
-
-        // No Folia, o evento de sneak já roda na thread de região do player
+        // No Folia, o evento de sneak roda na thread de região do player.
         nametag.onSneakToggle(event.isSneaking());
     }
 }

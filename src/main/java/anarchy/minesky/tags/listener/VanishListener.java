@@ -4,6 +4,7 @@ import anarchy.minesky.api.vanish.events.PlayerVanishStateChangeEvent;
 import anarchy.minesky.tags.AnarchyTags;
 import anarchy.minesky.tags.nametags.Nametag;
 import anarchy.minesky.tags.nametags.NametagManager;
+import anarchy.minesky.tags.util.FoliaTasks;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
@@ -27,15 +28,17 @@ public class VanishListener implements Listener {
         }
 
         Player player = Bukkit.getPlayer(event.getUUID());
-        if (player == null || !player.isOnline()) {
+        if (player == null) {
             return;
         }
 
-        player.getScheduler().run(plugin, task -> {
+        // O evento pode vir de outra thread: captura o snapshot e atualiza na região dona.
+        FoliaTasks.runOnEntity(plugin, player, () -> {
+            nametagManager.captureSnapshot(player);
             Nametag nametag = nametagManager.get(player);
             if (nametag != null) {
                 nametag.updateVisibility(48);
             }
-        }, null);
+        });
     }
 }

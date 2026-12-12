@@ -47,15 +47,23 @@ public final class ScoreboardManager {
     }
 
     public void refresh(Player player) {
-        if (player == null || !player.isOnline()) {
+        if (player == null) {
             return;
         }
         FoliaTasks.runOnEntity(plugin, player, () -> applyOnEntity(player));
     }
 
+    /** Já deve estar rodando na região dona do jogador. */
+    void applyNow(Player player) {
+        if (player == null || !plugin.isEnabled()) {
+            return;
+        }
+        applyOnEntity(player);
+    }
+
     /** Um CREATE por sessão. Um segundo CREATE do mesmo objective derruba o cliente. */
     public void present(Player player) {
-        if (player == null || !player.isOnline()) {
+        if (player == null) {
             return;
         }
         UUID id = player.getUniqueId();
@@ -73,7 +81,7 @@ public final class ScoreboardManager {
                 return;
             }
             applyOnEntity(player);
-        });
+        }, () -> presentQueued.remove(id));
     }
 
     public void remove(Player player) {
@@ -93,10 +101,12 @@ public final class ScoreboardManager {
         for (Player player : Bukkit.getOnlinePlayers()) {
             presentQueued.remove(player.getUniqueId());
             lastHash.remove(player.getUniqueId());
+            // Somente Destroy/Reset via PacketEvents; nenhum acesso a mundo/inventário/localização.
             ScoreboardPacketHandler.clear(player);
         }
         lastHash.clear();
         presentQueued.clear();
+        ScoreboardPacketHandler.resetAll();
     }
 
     public void clearAll() {

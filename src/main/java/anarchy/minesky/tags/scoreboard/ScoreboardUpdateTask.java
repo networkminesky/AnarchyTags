@@ -12,6 +12,12 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
+/**
+ * Atualização periódica da sidebar.
+ *
+ * <p>A thread global não lê preferências {@link TagsPlayerConfig} (que recebem
+ * {@link Player}); o snapshot e o refresh são feitos na região dona de cada jogador.</p>
+ */
 public final class ScoreboardUpdateTask {
 
     private record PrefSnapshot(boolean enabled, Map<String, Boolean> toggles) {}
@@ -19,8 +25,8 @@ public final class ScoreboardUpdateTask {
     private final AnarchyTags plugin;
     private final ScoreboardManager scoreboardManager;
     private final Map<UUID, PrefSnapshot> lastPrefs = new ConcurrentHashMap<>();
-    private ScheduledTask task;
-    private ScheduledTask prefTask;
+    private volatile ScheduledTask task;
+    private volatile ScheduledTask prefTask;
 
     public ScoreboardUpdateTask(AnarchyTags plugin, ScoreboardManager scoreboardManager) {
         this.plugin = plugin;
@@ -28,38 +34,56 @@ public final class ScoreboardUpdateTask {
     }
 
     public void start() {
-        ScoreboardConfig config = plugin.config().getScoreboardConfig();
-        if (!config.isEnabled()) {
+        stop();
+        if (!plugin.isEnabled() || !plugin.config().getScoreboardConfig().isEnabled()) {
             return;
         }
+        ScoreboardConfig config = plugin.config().getScoreboardConfig();
         long period = Math.max(20L, config.getUpdateIntervalSeconds() * 20L);
-        task = Bukkit.getGlobalRegionScheduler().runAtFixedRate(plugin, scheduled -> tick(), period, period);
-        prefTask = Bukkit.getGlobalRegionScheduler().runAtFixedRate(plugin, scheduled -> tickPreferences(), 40L, 40L);
+        try {
+            task = Bukkit.getGlobalRegionScheduler().runAtFixedRate(plugin, scheduled -> tick(), period, period);
+            prefTask = Bukkit.getGlobalRegionScheduler().runAtFixedRate(plugin, scheduled -> tickPreferences(), 40L, 40L);
+        } catch (RuntimeException e) {
+            stop();
+            plugin.getLogger().warning("Não foi possível agendar a scoreboard: " + e.getMessage());
+        }
     }
 
     public void stop() {
-        if (task != null) {
-            task.cancel();
-            task = null;
+        ScheduledTask currentTask = task;
+        task = null;
+        if (currentTask != null) {
+            try {
+                currentTask.cancel();
+            } catch (RuntimeException ignored) {
+                // Scheduler já encerrado.
+            }
         }
-        if (prefTask != null) {
-            prefTask.cancel();
-            prefTask = null;
+        ScheduledTask currentPref = prefTask;
+        prefTask = null;
+        if (currentPref != null) {
+            try {
+                currentPref.cancel();
+            } catch (RuntimeException ignored) {
+                // Scheduler já encerrado.
+            }
         }
         lastPrefs.clear();
     }
 
+    /** Deve rodar na região dona do jogador. */
     public void seed(Player player) {
         if (player == null) {
             return;
         }
-        lastPrefs.put(player.getUniqueId(), snapshot(player));
+        UUID id = player.getUniqueId();
+        lastPrefs.put(id, snapshot(player));
         // Depois do burst de tags/times, um único CREATE. Repetir esse pacote gera "Network protocol error".
         FoliaTasks.runOnEntityDelayed(plugin, player, () -> {
             if (player.isOnline()) {
                 scoreboardManager.present(player);
             }
-        }, 20L);
+        }, () -> lastPrefs.remove(id), 20L);
     }
 
     public void forget(Player player) {
@@ -69,32 +93,43 @@ public final class ScoreboardUpdateTask {
     }
 
     private void tick() {
-        ScoreboardConfig config = plugin.config().getScoreboardConfig();
-        if (!config.isEnabled()) {
+        if (!plugin.isEnabled()) {
+            return;
+        }
+        if (!plugin.config().getScoreboardConfig().isEnabled()) {
             return;
         }
         for (Player player : Bukkit.getOnlinePlayers()) {
-            lastPrefs.put(player.getUniqueId(), snapshot(player));
-            scoreboardManager.refresh(player);
+            UUID id = player.getUniqueId();
+            FoliaTasks.runOnEntity(plugin, player, () -> {
+                lastPrefs.put(id, snapshot(player));
+                scoreboardManager.applyNow(player);
+            });
         }
         lastPrefs.keySet().removeIf(uuid -> Bukkit.getPlayer(uuid) == null);
     }
 
     private void tickPreferences() {
-        ScoreboardConfig config = plugin.config().getScoreboardConfig();
-        if (!config.isEnabled()) {
+        if (!plugin.isEnabled()) {
+            return;
+        }
+        if (!plugin.config().getScoreboardConfig().isEnabled()) {
             return;
         }
         for (Player player : Bukkit.getOnlinePlayers()) {
-            PrefSnapshot current = snapshot(player);
-            PrefSnapshot previous = lastPrefs.put(player.getUniqueId(), current);
-            if (previous != null && !previous.equals(current)) {
-                scoreboardManager.refresh(player);
-            }
+            UUID id = player.getUniqueId();
+            FoliaTasks.runOnEntity(plugin, player, () -> {
+                PrefSnapshot current = snapshot(player);
+                PrefSnapshot previous = lastPrefs.put(id, current);
+                if (previous != null && !previous.equals(current)) {
+                    scoreboardManager.applyNow(player);
+                }
+            });
         }
         lastPrefs.keySet().removeIf(uuid -> Bukkit.getPlayer(uuid) == null);
     }
 
+    /** Deve rodar na região dona do jogador. */
     private PrefSnapshot snapshot(Player player) {
         Map<String, Boolean> toggles = new ConcurrentHashMap<>();
         for (ScoreboardConfig.ToggleLine toggle : plugin.config().getScoreboardConfig().getToggles()) {

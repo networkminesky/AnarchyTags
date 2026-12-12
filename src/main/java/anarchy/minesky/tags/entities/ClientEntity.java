@@ -17,6 +17,7 @@ import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Player;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -57,11 +58,30 @@ public class ClientEntity {
         this.location = location.clone();
     }
 
+    /**
+     * Copia as coordenadas para a Location interna sem alocar/clonar — use somente na
+     * região dona do display (hot path do tick).
+     */
+    public void copyLocationFrom(Location source) {
+        if (source == null) {
+            return;
+        }
+        this.location.setWorld(source.getWorld());
+        this.location.setX(source.getX());
+        this.location.setY(source.getY());
+        this.location.setZ(source.getZ());
+        this.location.setYaw(source.getYaw());
+        this.location.setPitch(source.getPitch());
+    }
+
     public List<EntityData<?>> getEntityData() {
         return new ArrayList<>();
     }
 
     public void spawn(Player viewer) {
+        if (viewer == null) {
+            return;
+        }
         if (!spawnedFor.add(viewer.getUniqueId())) {
             return;
         }
@@ -80,6 +100,9 @@ public class ClientEntity {
     }
 
     public void update(Player viewer) {
+        if (viewer == null) {
+            return;
+        }
         WrapperPlayServerEntityMetadata packet = new WrapperPlayServerEntityMetadata(entityId, getEntityData());
         sendDisplayPacket(packet, viewer, PacketKind.METADATA);
     }
@@ -93,10 +116,16 @@ public class ClientEntity {
             return;
         }
         // Tira o display da lista de passageiros antes do destroy — senão o cliente toma protocol error.
-        if (vehicle != null) {
-            sendRealPassengers(vehicle, viewer);
+        // O destroy acontece no finally: se o veículo já foi removido, ainda limpamos o display.
+        try {
+            if (vehicle != null) {
+                sendRealPassengers(vehicle, viewer);
+            }
+        } catch (RuntimeException ignored) {
+            // Veículo removido/inválido — segue com o destroy.
+        } finally {
+            sendDestroy(viewer);
         }
-        sendDestroy(viewer);
     }
 
     public void forget(UUID viewerId) {
@@ -104,6 +133,9 @@ public class ClientEntity {
     }
 
     public void destroy(Player viewer) {
+        if (viewer == null) {
+            return;
+        }
         spawnedFor.remove(viewer.getUniqueId());
         sendDestroy(viewer);
     }
@@ -116,19 +148,41 @@ public class ClientEntity {
         return spawnedFor.size();
     }
 
-    public boolean isSpawnedFor(Player viewer) {
-        return spawnedFor.contains(viewer.getUniqueId());
+    /** Visão somente-leitura (live view) dos viewers que têm este display spawnado. */
+    public Set<UUID> spawnedViewers() {
+        return Collections.unmodifiableSet(spawnedFor);
     }
 
-    public void mount(Entity entity, Player viewer) {
-        java.util.List<Entity> passengers = entity.getPassengers();
-        int[] ids = new int[passengers.size() + 1];
-        for (int i = 0; i < passengers.size(); i++) {
-            ids[i] = passengers.get(i).getEntityId();
+    public boolean isSpawnedFor(Player viewer) {
+        return viewer != null && isSpawnedFor(viewer.getUniqueId());
+    }
+
+    public boolean isSpawnedFor(UUID viewerId) {
+        return viewerId != null && spawnedFor.contains(viewerId);
+    }
+
+    /**
+     * Monta o display no veículo via SetPassengers.
+     *
+     * @return false se o veículo ficou inválido — o chamador deve destruir o display.
+     */
+    public boolean mount(Entity entity, Player viewer) {
+        if (entity == null || viewer == null) {
+            return false;
         }
-        ids[passengers.size()] = entityId;
-        // Só pacote SetPassengers. Não usa Entity.startRiding / addPassenger (NMS).
-        sendDisplayPacket(new WrapperPlayServerSetPassengers(entity.getEntityId(), ids), viewer, PacketKind.MOUNT);
+        try {
+            java.util.List<Entity> passengers = entity.getPassengers();
+            int[] ids = new int[passengers.size() + 1];
+            for (int i = 0; i < passengers.size(); i++) {
+                ids[i] = passengers.get(i).getEntityId();
+            }
+            ids[passengers.size()] = entityId;
+            // Só pacote SetPassengers. Não usa Entity.startRiding / addPassenger (NMS).
+            sendDisplayPacket(new WrapperPlayServerSetPassengers(entity.getEntityId(), ids), viewer, PacketKind.MOUNT);
+            return true;
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     private void sendRealPassengers(Entity entity, Player viewer) {
@@ -141,6 +195,9 @@ public class ClientEntity {
     }
 
     public void teleportFor(Player viewer) {
+        if (viewer == null) {
+            return;
+        }
         WrapperPlayServerEntityTeleport packet = new WrapperPlayServerEntityTeleport(
                 entityId,
                 new Vector3d(location.getX(), location.getY(), location.getZ()),
@@ -169,9 +226,5 @@ public class ClientEntity {
             case OTHER -> { }
         }
         PacketEvents.getAPI().getPlayerManager().sendPacket(player, packet);
-    }
-
-    private void sendPacket(PacketWrapper<?> packet, Player player) {
-        sendDisplayPacket(packet, player, PacketKind.OTHER);
     }
 }

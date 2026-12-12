@@ -13,8 +13,8 @@ import net.kyori.adventure.text.Component;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
 
-import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Opções de visual da tag e da scoreboard no menu {@code /config}.
@@ -28,14 +28,14 @@ public final class TagsPlayerConfig {
     public static final String KEY_NAMETAG_TEXT_SHADOW = "anarchytags:nametag_text_shadow";
     public static final String KEY_SCOREBOARD_ENABLED = "anarchytags:scoreboard_enabled";
 
-    private static PlayerConfigBooleanOption nametagBackground;
-    private static PlayerConfigBooleanOption nametagTextShadow;
-    private static PlayerConfigBooleanOption scoreboardEnabled;
-    private static final Map<String, PlayerConfigBooleanOption> scoreboardToggles = new HashMap<>();
+    private static volatile PlayerConfigBooleanOption nametagBackground;
+    private static volatile PlayerConfigBooleanOption nametagTextShadow;
+    private static volatile PlayerConfigBooleanOption scoreboardEnabled;
+    private static final Map<String, PlayerConfigBooleanOption> scoreboardToggles = new ConcurrentHashMap<>();
 
     private TagsPlayerConfig() {}
 
-    public static void register(AnarchyTags plugin, NametagConfig nametagConfig, ScoreboardConfig scoreboardConfig) {
+    public static synchronized void register(AnarchyTags plugin, NametagConfig nametagConfig, ScoreboardConfig scoreboardConfig) {
         PlayerConfigAPI playerConfig = MineSkyAPI.playerConfig();
         if (playerConfig == null) {
             plugin.getLogger().warning("PlayerConfigAPI indisponível; opções de tag no /config não registradas.");
@@ -75,6 +75,7 @@ public final class TagsPlayerConfig {
 
     private static void registerScoreboardOptions(AnarchyTags plugin, PlayerConfigRegistry registry,
                                                   ScoreboardConfig scoreboardConfig) {
+        scoreboardToggles.clear();
         if (registry.category(CATEGORY_SCOREBOARD).isEmpty()) {
             registry.registerCategory(plugin, PlayerConfigCategorySpec.builder(CATEGORY_SCOREBOARD)
                     .title(Component.text("Scoreboard"))

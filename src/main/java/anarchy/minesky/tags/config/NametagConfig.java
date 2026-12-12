@@ -36,6 +36,8 @@ public class NametagConfig {
     private List<String> sortingTypes;
     private int joinDelaySeconds;
     private int joinInitDelayTicks;
+    private int visibilitySweepBudget;
+    private int textRefreshBudget;
     private boolean voiceChatEnabled;
     private boolean voiceChatUsePlaceholder;
     private String voiceChatPlaceholder;
@@ -64,6 +66,8 @@ public class NametagConfig {
         visibilityDistance = config.getInt("nametags.visibility-distance", 64);
         joinDelaySeconds = Math.max(0, config.getInt("nametags.join-delay-seconds", 0));
         joinInitDelayTicks = Math.max(0, config.getInt("nametags.join-init-delay-ticks", 0));
+        visibilitySweepBudget = Math.max(1, config.getInt("nametags.visibility-sweep-budget", 48));
+        textRefreshBudget = Math.max(1, config.getInt("nametags.text-refresh-budget", 16));
         hideInSpectator = config.getBoolean("nametags.hide-in-spectator", true);
         hideInVanish = config.getBoolean("nametags.hide-in-vanish", true);
         lines = config.getStringList("nametags.display.lines");
@@ -133,6 +137,16 @@ public class NametagConfig {
 
     public int getJoinInitDelayTicks() {
         return joinInitDelayTicks;
+    }
+
+    /** Quantos jogadores cada tag reavalia por ciclo (visibilidade por distância). */
+    public int getVisibilitySweepBudget() {
+        return visibilitySweepBudget;
+    }
+
+    /** Quantos viewers cada tag tem o texto (PAPI) recalculado por ciclo. */
+    public int getTextRefreshBudget() {
+        return textRefreshBudget;
     }
 
     public boolean isHideInSpectator() {

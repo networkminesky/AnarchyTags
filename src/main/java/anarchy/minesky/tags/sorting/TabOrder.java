@@ -2,20 +2,25 @@ package anarchy.minesky.tags.sorting;
 
 import anarchy.minesky.tags.AnarchyTags;
 import anarchy.minesky.tags.config.NametagConfig;
+import anarchy.minesky.tags.debug.PacketMetrics;
 import anarchy.minesky.tags.hook.LuckPermsHook;
+import anarchy.minesky.tags.nametags.NametagManager;
+import anarchy.minesky.tags.nick.NickHideManager;
 import anarchy.minesky.tags.nick.NickHideMode;
 import anarchy.minesky.tags.util.FoliaTasks;
-import anarchy.minesky.tags.debug.PacketMetrics;
 import anarchy.minesky.tags.utils.ComponentUtils;
 import anarchy.minesky.tags.utils.handlers.NametagHandler;
 import anarchy.minesky.tags.utils.helpers.PlaceholderHelper;
+import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -23,56 +28,162 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 
 /**
  * Ordem do tab via scoreboard teams. Nomes de time limitados a 16 caracteres (protocolo Minecraft).
+ *
+ * <p>Layout do nome do time (16 chars):</p>
+ * <pre>
+ *   [ordem: 11 chars][único: 5 chars]
+ *   ordem = peso (4 chars base36, zero-padded) ou grupos (2 dígitos) + nome (até 7 chars)
+ * </pre>
+ *
+ * <p>Regras de thread:</p>
+ * <ul>
+ *     <li>O dreno roda na thread global a cada 2 ticks e <b>não</b> lê estado de {@code Player}
+ *     nem chama PAPI.</li>
+ *     <li>Prefixos/sufixos são resolvidos na região dona do <b>target</b> e ficam em
+ *     {@link #teamEntries} (mapa concorrente).</li>
+ *     <li>O pacote de time é enviado na região dona do <b>viewer</b>, em lote, usando nome/time/
+ *     prefixo já cacheados.</li>
+ *     <li>Placeholders relacionais ({@code %rel_...%}) são a única exceção: o PAPI exige os
+ *     dois {@code Player}. Nesse caso a resolução ocorre na região do viewer (mesma região do
+ *     envio) e o target é tocado apenas pela expansão relacional.</li>
+ * </ul>
  */
 public final class TabOrder {
 
     private static final int TEAM_MAX = 16;
-    private static final int WEIGHT_WIDTH = 7;
-    private static final int NAME_WIDTH = 5;
-    private static final int UUID_SUFFIX = 4;
+    /** Peso em base36 de largura fixa (ordem lexicográfica = ordem numérica). */
+    private static final int WEIGHT_WIDTH = 4;
+    /** Segmento de ordenação (peso/grupos + nome). O nome usa todo o espaço restante. */
+    private static final int ORDER_WIDTH = 11;
+    private static final int UNIQUE_SUFFIX = TEAM_MAX - ORDER_WIDTH;
+    private static final Component EMPTY = Component.empty();
+
+    /** Dreno dedicado: 2 ticks (100 ms). Custo zero quando a fila está vazia. */
+    private static final long DRAIN_PERIOD_TICKS = 2L;
 
     private final AnarchyTags plugin;
     private final ConcurrentHashMap<UUID, String> sortTeams = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<UUID, TeamEntry> teamEntries = new ConcurrentHashMap<>();
     private final ConcurrentLinkedQueue<Pair> pending = new ConcurrentLinkedQueue<>();
     private final ConcurrentLinkedQueue<UUID> changedTargets = new ConcurrentLinkedQueue<>();
+    private volatile ScheduledTask drainTask;
 
     public TabOrder(AnarchyTags plugin) {
         this.plugin = plugin;
     }
 
+    public void start() {
+        stop();
+        if (!plugin.isEnabled() || !plugin.config().getNametagConfig().isSortingEnabled()) {
+            return;
+        }
+        try {
+            drainTask = Bukkit.getGlobalRegionScheduler().runAtFixedRate(
+                    plugin,
+                    scheduled -> drain(),
+                    1L,
+                    DRAIN_PERIOD_TICKS
+            );
+        } catch (RuntimeException e) {
+            drainTask = null;
+            plugin.getLogger().warning("Não foi possível agendar o dreno do TabOrder: " + e.getMessage());
+        }
+    }
+
+    public void stop() {
+        ScheduledTask current = drainTask;
+        drainTask = null;
+        if (current != null) {
+            try {
+                current.cancel();
+            } catch (RuntimeException ignored) {
+                // Scheduler já encerrado (shutdown).
+            }
+        }
+    }
+
     public void reset() {
         sortTeams.clear();
+        teamEntries.clear();
         pending.clear();
         changedTargets.clear();
     }
 
     public void forget(UUID playerId) {
+        if (playerId == null) {
+            return;
+        }
         sortTeams.remove(playerId);
+        teamEntries.remove(playerId);
+        changedTargets.removeIf(playerId::equals);
+        pending.removeIf(pair -> playerId.equals(pair.viewer()) || playerId.equals(pair.target()));
     }
 
+    /**
+     * Compatibilidade: agenda o preparo na região dona quando o jogador está online.
+     */
     public void precomputeAsync(UUID uuid, String playerName) {
         if (uuid == null) {
             return;
         }
-        FoliaTasks.runAsync(plugin, () -> {
-            String next = computeSortTeam(uuid, playerName);
-            String previous = sortTeams.put(uuid, next);
-            if (previous != null && !previous.equals(next)) {
-                changedTargets.add(uuid);
+        Player player = Bukkit.getPlayer(uuid);
+        if (player == null) {
+            FoliaTasks.runAsync(plugin, () -> {
+                String next = computeSortTeam(uuid, playerName);
+                String previous = sortTeams.put(uuid, next);
+                if (previous != null && !previous.equals(next)) {
+                    changedTargets.add(uuid);
+                }
+            });
+            return;
+        }
+        FoliaTasks.runOnEntity(plugin, player, () -> prepareTarget(player));
+    }
+
+    /**
+     * Prepara nome, time e prefixo/sufixo do target. <b>Deve rodar na região dona.</b>
+     * Se algo mudou, os pares são enfileirados imediatamente (o dreno roda em até 2 ticks).
+     */
+    public void prepareTarget(Player target) {
+        if (target == null) {
+            return;
+        }
+        UUID targetId = target.getUniqueId();
+        String name = target.getName();
+        NametagConfig config = plugin.config().getNametagConfig();
+
+        String team = computeSortTeam(targetId, name);
+        String previousTeam = sortTeams.put(targetId, team);
+
+        Component prefix = EMPTY;
+        Component suffix = EMPTY;
+        boolean relational = false;
+        if (config.isSortingEnabled() && config.isSortingApplyPrefix()) {
+            relational = PlaceholderHelper.usesRelationalPlaceholders(config.getSortingPrefix())
+                    || PlaceholderHelper.usesRelationalPlaceholders(config.getSortingSuffix());
+            if (!relational) {
+                prefix = ComponentUtils.format(PlaceholderHelper.applyTarget(target, config.getSortingPrefix()));
+                suffix = ComponentUtils.format(PlaceholderHelper.applyTarget(target, config.getSortingSuffix()));
             }
-        });
+        }
+
+        TeamEntry entry = new TeamEntry(name, team, prefix, suffix, relational);
+        TeamEntry previousEntry = teamEntries.put(targetId, entry);
+
+        boolean teamChanged = previousTeam != null && !previousTeam.equals(team);
+        boolean entryChanged = previousEntry != null && !previousEntry.equals(entry);
+        if (teamChanged || entryChanged) {
+            // Dispatch imediato: não espera o próximo ciclo de recompute.
+            enqueuePairsForTarget(targetId);
+        }
     }
 
     public void recompute(Player player) {
-        if (player != null) {
-            precomputeAsync(player.getUniqueId(), player.getName());
-            for (Player viewer : Bukkit.getOnlinePlayers()) {
-                if (!plugin.getNametagManager().isPacketsReady(viewer)) {
-                    continue;
-                }
-                pending.add(new Pair(viewer.getUniqueId(), player.getUniqueId()));
-            }
+        if (player == null || !plugin.config().getNametagConfig().isSortingEnabled()) {
+            return;
         }
+        prepareTarget(player);
+        enqueuePairsForTarget(player.getUniqueId());
     }
 
     public int pendingSize() {
@@ -88,124 +199,189 @@ public final class TabOrder {
     }
 
     public String sortTeamFor(UUID playerId) {
-        return sortTeams.get(playerId);
+        return playerId == null ? null : sortTeams.get(playerId);
     }
 
+    /** Agenda um sync completo para o viewer (roda na região do viewer). */
     public void beginFullSync(Player viewer) {
         if (viewer == null || !plugin.config().getNametagConfig().isSortingEnabled()) {
             return;
         }
         UUID viewerId = viewer.getUniqueId();
         for (Player target : Bukkit.getOnlinePlayers()) {
-            pending.add(new Pair(viewerId, target.getUniqueId()));
+            UUID targetId = target.getUniqueId();
+            pending.add(new Pair(viewerId, targetId));
+            if (!teamEntries.containsKey(targetId)) {
+                FoliaTasks.runOnEntity(plugin, target, () -> prepareTarget(target));
+            }
         }
     }
 
+    /** Roda na região dona do target. */
     public void onPlayerJoinedTab(Player target) {
         if (target == null || !plugin.config().getNametagConfig().isSortingEnabled()) {
             return;
         }
-        precomputeAsync(target.getUniqueId(), target.getName());
+        prepareTarget(target);
         UUID targetId = target.getUniqueId();
+        NametagManager manager = plugin.getNametagManager();
         for (Player viewer : Bukkit.getOnlinePlayers()) {
-            if (!plugin.getNametagManager().isViewerReady(viewer)) {
+            UUID viewerId = viewer.getUniqueId();
+            if (!manager.isViewerReady(viewerId) || !manager.isPacketsReady(viewerId)) {
                 continue;
             }
-            if (!plugin.getNametagManager().isPacketsReady(viewer)) {
-                continue;
-            }
-            pending.add(new Pair(viewer.getUniqueId(), targetId));
+            pending.add(new Pair(viewerId, targetId));
         }
-        if (plugin.getNametagManager().isPacketsReady(target)) {
+        if (manager.isPacketsReady(targetId)) {
             pending.add(new Pair(targetId, targetId));
         }
     }
 
+    /**
+     * Recalcula o time de todos os jogadores nas respectivas regiões donas.
+     */
     public void recomputeChangedAsync() {
-        List<Player> online = new ArrayList<>(Bukkit.getOnlinePlayers());
-        if (online.isEmpty()) {
+        if (!plugin.config().getNametagConfig().isSortingEnabled()) {
             return;
         }
-        FoliaTasks.runAsync(plugin, () -> {
-            for (Player player : online) {
-                UUID id = player.getUniqueId();
-                String next = computeSortTeam(id, player.getName());
-                String previous = sortTeams.put(id, next);
-                if (previous != null && !previous.equals(next)) {
-                    changedTargets.add(id);
-                }
-            }
-        });
+        for (Player player : Bukkit.getOnlinePlayers()) {
+            FoliaTasks.runOnEntity(plugin, player, () -> prepareTarget(player));
+        }
     }
 
-    public int tick(int budget) {
-        if (budget <= 0 || !plugin.config().getNametagConfig().isSortingEnabled()) {
-            return 0;
+    /**
+     * Dreno rápido. Agrupa os pares por viewer e agenda <b>uma</b> task por viewer,
+     * aplicando o lote inteiro na região dona. Pares inalterados não consomem budget.
+     */
+    private void drain() {
+        if (!plugin.isEnabled()) {
+            return;
+        }
+        NametagConfig config = plugin.config().getNametagConfig();
+        if (!config.isSortingEnabled()) {
+            return;
+        }
+        NametagManager manager = plugin.getNametagManager();
+        if (manager == null) {
+            return;
         }
 
         UUID changed;
         while ((changed = changedTargets.poll()) != null) {
-            for (Player viewer : Bukkit.getOnlinePlayers()) {
-                if (!plugin.getNametagManager().isViewerReady(viewer)) {
+            enqueuePairsForTarget(changed);
+        }
+        if (pending.isEmpty()) {
+            return;
+        }
+
+        // sync-per-tick: 4 -> 4096 pares por dreno (100 ms). Servidor cheio sincroniza em <1s.
+        int budget = Math.max(1024, config.getSortingSyncPerTick() * 1024);
+        Map<UUID, List<UUID>> batches = new HashMap<>();
+        int scheduled = 0;
+        Pair pair;
+        while (scheduled < budget && (pair = pending.poll()) != null) {
+            if (!manager.isPacketsReady(pair.viewer())) {
+                continue;
+            }
+            TeamEntry entry = teamEntries.get(pair.target());
+            if (entry == null) {
+                // Target ainda não preparado (join concorrente): prepara e re-tenta.
+                Player target = Bukkit.getPlayer(pair.target());
+                if (target != null && pair.attempts() < 3) {
+                    FoliaTasks.runOnEntity(plugin, target, () -> prepareTarget(target));
+                    pending.add(new Pair(pair.viewer(), pair.target(), pair.attempts() + 1));
+                }
+                continue;
+            }
+            if (!entry.relational()) {
+                int cachedHash = cachedHash(entry, isObfuscated(pair.target()));
+                if (NametagHandler.matches(pair.viewer(), pair.target(), entry.team(), cachedHash)) {
+                    PacketMetrics.recordTeamEnsureSkipped();
                     continue;
                 }
-                if (!plugin.getNametagManager().isPacketsReady(viewer)) {
-                    continue;
-                }
-                pending.add(new Pair(viewer.getUniqueId(), changed));
             }
+            batches.computeIfAbsent(pair.viewer(), id -> new ArrayList<>(8)).add(pair.target());
+            scheduled++;
         }
 
-        int sent = 0;
-        while (sent < budget) {
-            Pair pair = pending.poll();
-            if (pair == null) {
-                break;
+        for (Map.Entry<UUID, List<UUID>> batch : batches.entrySet()) {
+            Player viewer = Bukkit.getPlayer(batch.getKey());
+            if (viewer == null) {
+                continue;
             }
-            if (applyPair(pair)) {
-                sent++;
-            }
+            List<UUID> targets = batch.getValue();
+            FoliaTasks.runOnEntity(plugin, viewer, () -> applyBatch(viewer, targets));
         }
-        return sent;
     }
 
-    private boolean applyPair(Pair pair) {
-        if (!plugin.getNametagManager().isPacketsReady(pair.viewer)) {
-            return false;
+    /** Roda na região dona do viewer. */
+    private void applyBatch(Player viewer, List<UUID> targets) {
+        if (viewer == null || targets == null) {
+            return;
         }
-        Player viewer = Bukkit.getPlayer(pair.viewer);
-        Player target = Bukkit.getPlayer(pair.target);
-        if (viewer == null || target == null || !viewer.isOnline() || !target.isOnline()) {
-            return false;
+        for (UUID targetId : targets) {
+            if (!plugin.isEnabled()) {
+                return;
+            }
+            TeamEntry entry = teamEntries.get(targetId);
+            if (entry != null) {
+                applyPair(viewer, targetId, entry);
+            }
         }
-        return apply(viewer, target);
     }
 
-    private boolean apply(Player viewer, Player target) {
-        UUID targetId = target.getUniqueId();
-        String team = sortTeams.get(targetId);
-        if (team == null) {
-            team = computeSortTeam(targetId, target.getName());
-            sortTeams.put(targetId, team);
-            precomputeAsync(targetId, target.getName());
-        }
-
+    /** Roda na região dona do viewer. */
+    private boolean applyPair(Player viewer, UUID targetId, TeamEntry entry) {
         NametagConfig config = plugin.config().getNametagConfig();
-        Component prefix = Component.empty();
-        Component suffix = Component.empty();
-        boolean obfuscated = plugin.getNickHideManager().getMode(target) == NickHideMode.OBFUSCATED;
-        if (config.isSortingApplyPrefix() && !obfuscated) {
+        Component prefix = entry.prefix();
+        Component suffix = entry.suffix();
+        boolean obfuscated = isObfuscated(targetId);
+
+        if (config.isSortingApplyPrefix() && !obfuscated && entry.relational()) {
+            // Fronteira documentada: PAPI relacional depende dos dois Players.
+            Player target = Bukkit.getPlayer(targetId);
+            if (target == null) {
+                return false;
+            }
             prefix = ComponentUtils.format(PlaceholderHelper.apply(viewer, target, config.getSortingPrefix()));
             suffix = ComponentUtils.format(PlaceholderHelper.apply(viewer, target, config.getSortingSuffix()));
+        } else if (obfuscated) {
+            prefix = EMPTY;
+            suffix = EMPTY;
         }
 
-        int hash = Objects.hash(team, prefix, suffix);
-        if (NametagHandler.matches(viewer.getUniqueId(), targetId, team, hash)) {
+        int hash = Objects.hash(entry.team(), entry.name(), prefix, suffix);
+        if (NametagHandler.matches(viewer.getUniqueId(), targetId, entry.team(), hash)) {
             PacketMetrics.recordTeamEnsureSkipped();
             return false;
         }
+        return NametagHandler.ensure(targetId, entry.name(), viewer, entry.team(), prefix, suffix, hash);
+    }
 
-        return NametagHandler.ensure(target, viewer, team, prefix, suffix, hash);
+    private void enqueuePairsForTarget(UUID targetId) {
+        NametagManager manager = plugin.getNametagManager();
+        if (manager == null || targetId == null) {
+            return;
+        }
+        for (Player viewer : Bukkit.getOnlinePlayers()) {
+            UUID viewerId = viewer.getUniqueId();
+            if (!manager.isViewerReady(viewerId) || !manager.isPacketsReady(viewerId)) {
+                continue;
+            }
+            pending.add(new Pair(viewerId, targetId));
+        }
+    }
+
+    private boolean isObfuscated(UUID targetId) {
+        NickHideManager nickHide = plugin.getNickHideManager();
+        return nickHide != null && nickHide.getMode(targetId) == NickHideMode.OBFUSCATED;
+    }
+
+    private static int cachedHash(TeamEntry entry, boolean obfuscated) {
+        if (obfuscated) {
+            return Objects.hash(entry.team(), entry.name(), EMPTY, EMPTY);
+        }
+        return Objects.hash(entry.team(), entry.name(), entry.prefix(), entry.suffix());
     }
 
     private String computeSortTeam(UUID uuid, String playerName) {
@@ -218,24 +394,37 @@ public final class TabOrder {
         for (String type : config.getSortingTypes()) {
             appendRule(uuid, playerName, type, team);
         }
-        while (team.length() < WEIGHT_WIDTH + NAME_WIDTH) {
+        while (team.length() < ORDER_WIDTH) {
             team.append('-');
         }
-        String suffix = uniqueSuffix(uuid, UUID_SUFFIX);
-        if (team.length() + suffix.length() > TEAM_MAX) {
-            team.setLength(TEAM_MAX - suffix.length());
-        }
-        team.append(suffix);
+        team.append(uniqueSuffix(uuid, UNIQUE_SUFFIX));
         return team.toString();
     }
 
+    /** Base36 de largura fixa: '0'..'9' < 'a'..'z' em ASCII, logo a ordem lexicográfica = numérica. */
+    private static String padBase36(long value, int width) {
+        String encoded = Long.toString(Math.max(0L, value), 36);
+        if (encoded.length() >= width) {
+            return encoded.substring(encoded.length() - width);
+        }
+        StringBuilder builder = new StringBuilder(width);
+        for (int i = encoded.length(); i < width; i++) {
+            builder.append('0');
+        }
+        builder.append(encoded);
+        return builder.toString();
+    }
+
     private static String uniqueSuffix(UUID uuid, int length) {
-        String id = uuid.toString().replace("-", "");
-        return id.substring(0, Math.min(length, id.length()));
+        long hash = uuid.getMostSignificantBits() ^ (uuid.getLeastSignificantBits() * 0x9E3779B97F4A7C15L);
+        hash ^= (hash >>> 33);
+        hash *= 0xff51afd7ed558ccdL;
+        hash ^= (hash >>> 33);
+        return padBase36(hash & Long.MAX_VALUE, length);
     }
 
     private void appendRule(UUID uuid, String playerName, String raw, StringBuilder team) {
-        if (raw == null || raw.isBlank() || team.length() >= WEIGHT_WIDTH + NAME_WIDTH) {
+        if (raw == null || raw.isBlank() || team.length() >= ORDER_WIDTH) {
             return;
         }
         int colon = raw.indexOf(':');
@@ -266,12 +455,12 @@ public final class TabOrder {
     }
 
     private void appendName(String playerName, StringBuilder team, boolean aToZ) {
-        int room = WEIGHT_WIDTH + NAME_WIDTH - team.length();
+        int room = ORDER_WIDTH - team.length();
         if (room <= 0) {
             return;
         }
-        String encoded = fixedText(playerName, Math.min(NAME_WIDTH, room), aToZ);
-        team.append(encoded);
+        // Usa todo o espaço restante: com peso = 7 chars; sem peso = 11 chars.
+        team.append(fixedText(playerName, room, aToZ));
     }
 
     private String encodeGroups(UUID uuid, String arg) {
@@ -291,16 +480,22 @@ public final class TabOrder {
 
     private String encodeNumber(UUID uuid, boolean highFirst) {
         long value = LuckPermsHook.effectiveSortWeight(uuid);
-        long shifted = Math.clamp(value + 50_000L, 0L, 9_999_999L);
+        long shifted = Math.clamp(value + 50_000L, 0L, 100_000L);
         if (highFirst) {
-            shifted = 9_999_999L - shifted;
+            shifted = 100_000L - shifted;
         }
-        return String.format("%0" + WEIGHT_WIDTH + "d", shifted);
+        return padBase36(shifted, WEIGHT_WIDTH);
     }
 
+    /**
+     * Nome normalizado para ordenação: lower-case (Locale.ROOT), sem o prefixo {@code *}
+     * do Floodgate/Bedrock, mantendo apenas {@code [a-z0-9]}. Separadores como {@code _}
+     * são ignorados de forma determinística; nomes que normalizam igual são desempatados
+     * pelo sufixo único.
+     */
     private static String fixedText(String raw, int width, boolean aToZ) {
         StringBuilder builder = new StringBuilder(width);
-        String lower = raw == null ? "" : raw.toLowerCase(Locale.ROOT);
+        String lower = stripBedrockPrefix(raw).toLowerCase(Locale.ROOT);
         for (int i = 0; i < lower.length() && builder.length() < width; i++) {
             char c = lower.charAt(i);
             if (c >= 'a' && c <= 'z') {
@@ -315,5 +510,22 @@ public final class TabOrder {
         return builder.toString();
     }
 
-    private record Pair(UUID viewer, UUID target) {}
+    private static String stripBedrockPrefix(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return "";
+        }
+        int start = 0;
+        while (start < raw.length() && raw.charAt(start) == '*') {
+            start++;
+        }
+        return raw.substring(start);
+    }
+
+    private record Pair(UUID viewer, UUID target, int attempts) {
+        Pair(UUID viewer, UUID target) {
+            this(viewer, target, 0);
+        }
+    }
+
+    private record TeamEntry(String name, String team, Component prefix, Component suffix, boolean relational) {}
 }

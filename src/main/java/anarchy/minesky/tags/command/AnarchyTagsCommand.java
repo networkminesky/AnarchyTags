@@ -43,16 +43,11 @@ public class AnarchyTagsCommand implements CommandExecutor, TabCompleter {
                 sender.sendMessage(TagChatTheme.danger("Sem permissão", "Requer anarchytags.admin"));
                 return true;
             }
-            long start = System.currentTimeMillis();
             boolean ok = plugin.reloadPlugin();
-            long ms = System.currentTimeMillis() - start;
             if (ok) {
-                sender.sendMessage(TagChatTheme.lineWithValue(
-                        "Recarregado",
-                        TagChatTheme.POSITIVE,
-                        "AnarchyTags em ",
-                        ms + "ms",
-                        ""
+                sender.sendMessage(TagChatTheme.positive(
+                        "Recarga iniciada",
+                        "Configuração lida em async e aplicada na thread global"
                 ));
             } else {
                 sender.sendMessage(TagChatTheme.danger("Erro ao recarregar", "Veja o console do servidor"));

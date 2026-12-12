@@ -23,6 +23,14 @@ nametags:
   # Ticks após carregar o mundo antes do init (0 = imediato).
   join-init-delay-ticks: 0
 
+  # Por ciclo do scheduler (update-interval), quantos jogadores cada tag reavalia
+  # para esconder/mostrar por distância. Evita varredura O(n²) por tick.
+  visibility-sweep-budget: 48
+
+  # Por ciclo, quantos viewers de cada tag têm o texto (PAPI) recalculado.
+  # Eventos reais (voz, sneak, nick, /config) atualizam na hora.
+  text-refresh-budget: 16
+
   hide-in-spectator: true
   hide-in-vanish: true
 
@@ -110,10 +118,12 @@ scoreboard:
 sorting:
   enabled: true
 
-  # Segundos entre recálculos de cargo. Sem pacote se nada mudou.
+  # Segundos entre recálculos de segurança do cargo. O LuckPerms dispara
+  # atualização instantânea via UserDataRecalculateEvent/NodeMutateEvent.
   update-interval: 10
 
-  # Pares viewer→alvo aplicados por tick do scheduler (~1/s com 20 ticks).
+  # Pares viewer→alvo por dreno rápido (o dreno roda a cada 2 ticks).
+  # 4 ≈ 4096 pares/100ms; pares inalterados não consomem esse orçamento.
   sync-per-tick: 4
 
   # true = prefixo/sufixo no tab via PAPI (mais pesado). false = só ordena (prefixo na nametag 3D).
