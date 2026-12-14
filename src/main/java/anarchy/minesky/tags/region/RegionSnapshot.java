@@ -1,5 +1,6 @@
 package anarchy.minesky.tags.region;
 
+import anarchy.minesky.tags.AnarchyTags;
 import anarchy.minesky.tags.config.NametagConfig;
 import anarchy.minesky.tags.hook.TagsPlayerConfig;
 import anarchy.minesky.tags.nick.NickHideManager;
@@ -59,6 +60,11 @@ public record RegionSnapshot(
         boolean defaultBackground = config == null || !"transparent".equalsIgnoreCase(config.getBackground());
         boolean defaultShadow = config == null || config.hasTextShadow();
         UUID playerId = player.getUniqueId();
+        AnarchyTags plugin = AnarchyTags.getInstance();
+        NickHideManager nickHide = plugin == null ? null : plugin.getNickHideManager();
+        boolean seeObfuscated = nickHide != null
+                ? nickHide.canBypass(player)
+                : player.hasPermission(NickHideManager.PERM_OBFUSCATED_VIEW);
         return new RegionSnapshot(
                 playerId,
                 player.getName(),
@@ -72,7 +78,7 @@ public record RegionSnapshot(
                 player.isInvisible(),
                 VanishUtil.isVanished(player),
                 player.getGameMode(),
-                player.hasPermission(NickHideManager.PERM_OBFUSCATED_VIEW),
+                seeObfuscated,
                 TagsPlayerConfig.nametagBackgroundEnabled(player, defaultBackground),
                 TagsPlayerConfig.nametagTextShadowEnabled(player, defaultShadow),
                 BedrockUtil.isMathematicallyBedrock(playerId)

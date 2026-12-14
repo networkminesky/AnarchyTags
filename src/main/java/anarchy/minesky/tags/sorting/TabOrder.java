@@ -11,6 +11,7 @@ import anarchy.minesky.tags.util.FoliaTasks;
 import anarchy.minesky.tags.utils.ComponentUtils;
 import anarchy.minesky.tags.utils.handlers.NametagHandler;
 import anarchy.minesky.tags.utils.helpers.PlaceholderHelper;
+import com.github.retrooper.packetevents.protocol.player.User;
 import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
@@ -22,6 +23,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -64,6 +66,8 @@ public final class TabOrder {
     private final AnarchyTags plugin;
     private final ConcurrentHashMap<UUID, String> sortTeams = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, TeamEntry> teamEntries = new ConcurrentHashMap<>();
+    /** Jogadores online (UUID) para leitura segura de qualquer thread no Folia. */
+    private final Set<UUID> onlineIds = ConcurrentHashMap.newKeySet();
     private final ConcurrentLinkedQueue<Pair> pending = new ConcurrentLinkedQueue<>();
     private final ConcurrentLinkedQueue<UUID> changedTargets = new ConcurrentLinkedQueue<>();
     private volatile ScheduledTask drainTask;
@@ -88,6 +92,11 @@ public final class TabOrder {
             drainTask = null;
             plugin.getLogger().warning("Não foi possível agendar o dreno do TabOrder: " + e.getMessage());
         }
+        // Registra o canal (User) dos jogadores já online (load/reload): sem isso o join
+        // imediato não teria como enviar pacotes por canal de forma thread-safe.
+        for (Player player : Bukkit.getOnlinePlayers()) {
+            FoliaTasks.runOnEntity(plugin, player, () -> registerPlayer(player));
+        }
     }
 
     public void stop() {
@@ -105,6 +114,7 @@ public final class TabOrder {
     public void reset() {
         sortTeams.clear();
         teamEntries.clear();
+        onlineIds.clear();
         pending.clear();
         changedTargets.clear();
     }
@@ -113,10 +123,48 @@ public final class TabOrder {
         if (playerId == null) {
             return;
         }
+        onlineIds.remove(playerId);
         sortTeams.remove(playerId);
         teamEntries.remove(playerId);
+        NametagHandler.unregisterUser(playerId);
         changedTargets.removeIf(playerId::equals);
         pending.removeIf(pair -> playerId.equals(pair.viewer()) || playerId.equals(pair.target()));
+    }
+
+    /**
+     * Pré-calcula a chave de ordenação antes/durante o login, sem tocar em {@code Player}.
+     * Pode rodar no {@code AsyncPlayerPreLoginEvent} (thread async) ou no join.
+     */
+    public void prepareJoinIdentity(UUID uuid, String name) {
+        if (uuid == null || name == null || !plugin.isEnabled()) {
+            return;
+        }
+        if (!plugin.config().getNametagConfig().isSortingEnabled()) {
+            return;
+        }
+        NickHideManager nickHide = plugin.getNickHideManager();
+        String sortName = nickHide == null ? name : nickHide.sortNameFor(uuid, name);
+        String team = computeSortTeam(uuid, sortName);
+        sortTeams.put(uuid, team);
+        TeamEntry existing = teamEntries.get(uuid);
+        if (existing == null) {
+            teamEntries.put(uuid, new TeamEntry(name, team, EMPTY, EMPTY, false));
+        }
+    }
+
+    /**
+     * Registra o jogador online e o canal Netty. Deve rodar na região dona do jogador.
+     */
+    public void registerPlayer(Player player) {
+        if (player == null || !plugin.isEnabled()) {
+            return;
+        }
+        UUID id = player.getUniqueId();
+        onlineIds.add(id);
+        NametagHandler.registerUser(player);
+        if (plugin.config().getNametagConfig().isSortingEnabled()) {
+            prepareTarget(player);
+        }
     }
 
     /**
@@ -151,8 +199,11 @@ public final class TabOrder {
         UUID targetId = target.getUniqueId();
         String name = target.getName();
         NametagConfig config = plugin.config().getNametagConfig();
+        NickHideManager nickHide = plugin.getNickHideManager();
+        // O nome do time não pode carregar o nick real de quem está com /escondernick ativo.
+        String sortName = nickHide == null ? name : nickHide.sortNameFor(targetId, name);
 
-        String team = computeSortTeam(targetId, name);
+        String team = computeSortTeam(targetId, sortName);
         String previousTeam = sortTeams.put(targetId, team);
 
         Component prefix = EMPTY;
@@ -174,7 +225,7 @@ public final class TabOrder {
         boolean entryChanged = previousEntry != null && !previousEntry.equals(entry);
         if (teamChanged || entryChanged) {
             // Dispatch imediato: não espera o próximo ciclo de recompute.
-            enqueuePairsForTarget(targetId);
+            dispatchTargetImmediate(targetId);
         }
     }
 
@@ -183,7 +234,7 @@ public final class TabOrder {
             return;
         }
         prepareTarget(player);
-        enqueuePairsForTarget(player.getUniqueId());
+        dispatchTargetImmediate(player.getUniqueId());
     }
 
     public int pendingSize() {
@@ -208,12 +259,27 @@ public final class TabOrder {
             return;
         }
         UUID viewerId = viewer.getUniqueId();
-        for (Player target : Bukkit.getOnlinePlayers()) {
-            UUID targetId = target.getUniqueId();
-            pending.add(new Pair(viewerId, targetId));
-            if (!teamEntries.containsKey(targetId)) {
-                FoliaTasks.runOnEntity(plugin, target, () -> prepareTarget(target));
+        onlineIds.add(viewerId);
+        NametagHandler.registerUser(viewer);
+        User viewerUser = NametagHandler.user(viewerId);
+        List<UUID> targets = new ArrayList<>(onlineIds);
+        if (viewerUser == null) {
+            for (UUID targetId : targets) {
+                pending.add(new Pair(viewerId, targetId));
             }
+            return;
+        }
+        for (UUID targetId : targets) {
+            TeamEntry entry = teamEntries.get(targetId);
+            if (entry == null) {
+                Player target = Bukkit.getPlayer(targetId);
+                if (target != null) {
+                    FoliaTasks.runOnEntity(plugin, target, () -> prepareTarget(target));
+                    pending.add(new Pair(viewerId, targetId, 1));
+                }
+                continue;
+            }
+            applyPairToUser(viewerId, viewerUser, targetId, entry);
         }
     }
 
@@ -222,19 +288,57 @@ public final class TabOrder {
         if (target == null || !plugin.config().getNametagConfig().isSortingEnabled()) {
             return;
         }
-        prepareTarget(target);
         UUID targetId = target.getUniqueId();
+        onlineIds.add(targetId);
+        NametagHandler.registerUser(target);
+        prepareTarget(target);
+        TeamEntry entry = teamEntries.get(targetId);
+        if (entry == null) {
+            return;
+        }
         NametagManager manager = plugin.getNametagManager();
-        for (Player viewer : Bukkit.getOnlinePlayers()) {
-            UUID viewerId = viewer.getUniqueId();
-            if (!manager.isViewerReady(viewerId) || !manager.isPacketsReady(viewerId)) {
+        for (UUID viewerId : new ArrayList<>(onlineIds)) {
+            if (manager != null && !manager.isPacketsReady(viewerId)) {
+                pending.add(new Pair(viewerId, targetId));
                 continue;
             }
-            pending.add(new Pair(viewerId, targetId));
+            User viewerUser = NametagHandler.user(viewerId);
+            if (viewerUser == null) {
+                pending.add(new Pair(viewerId, targetId));
+                continue;
+            }
+            applyPairToUser(viewerId, viewerUser, targetId, entry);
         }
-        if (manager.isPacketsReady(targetId)) {
-            pending.add(new Pair(targetId, targetId));
+    }
+
+    /**
+     * Sincronização instantânea no join, nos dois sentidos, sem passar pela fila pendente.
+     * Deve rodar na região dona do jogador que entrou.
+     */
+    public void syncJoinImmediate(Player joining) {
+        if (joining == null || !plugin.config().getNametagConfig().isSortingEnabled()) {
+            return;
         }
+        onPlayerJoinedTab(joining);
+        beginFullSync(joining);
+    }
+
+    /**
+     * Anti-flicker: garante o time do target no viewer antes do pacote ADD_PLAYER.
+     * Roda no thread de pacotes, usando apenas mapas concorrentes e o canal do {@link User}.
+     */
+    public void ensureTeamBeforeAdd(UUID viewerId, UUID targetId, User viewerUser) {
+        if (viewerId == null || targetId == null || viewerUser == null || viewerId.equals(targetId)) {
+            return;
+        }
+        if (!plugin.isEnabled() || !plugin.config().getNametagConfig().isSortingEnabled()) {
+            return;
+        }
+        TeamEntry entry = teamEntries.get(targetId);
+        if (entry == null) {
+            return;
+        }
+        applyPairToUser(viewerId, viewerUser, targetId, entry);
     }
 
     /**
@@ -268,7 +372,7 @@ public final class TabOrder {
 
         UUID changed;
         while ((changed = changedTargets.poll()) != null) {
-            enqueuePairsForTarget(changed);
+            dispatchTargetImmediate(changed);
         }
         if (pending.isEmpty()) {
             return;
@@ -293,7 +397,9 @@ public final class TabOrder {
                 }
                 continue;
             }
-            if (!entry.relational()) {
+            NickHideManager nickHide = plugin.getNickHideManager();
+            boolean hasIdentity = nickHide != null && nickHide.hasIdentity(pair.target());
+            if (!entry.relational() && !hasIdentity) {
                 int cachedHash = cachedHash(entry, isObfuscated(pair.target()));
                 if (NametagHandler.matches(pair.viewer(), pair.target(), entry.team(), cachedHash)) {
                     PacketMetrics.recordTeamEnsureSkipped();
@@ -350,12 +456,81 @@ public final class TabOrder {
             suffix = EMPTY;
         }
 
-        int hash = Objects.hash(entry.team(), entry.name(), prefix, suffix);
+        NickHideManager nickHide = plugin.getNickHideManager();
+        String displayedName = nickHide == null
+                ? entry.name()
+                : nickHide.displayNameForViewer(viewer, targetId, entry.name());
+
+        int hash = Objects.hash(entry.team(), displayedName, prefix, suffix);
         if (NametagHandler.matches(viewer.getUniqueId(), targetId, entry.team(), hash)) {
             PacketMetrics.recordTeamEnsureSkipped();
             return false;
         }
-        return NametagHandler.ensure(targetId, entry.name(), viewer, entry.team(), prefix, suffix, hash);
+        return NametagHandler.ensure(targetId, displayedName, viewer, entry.team(), prefix, suffix, hash);
+    }
+
+    /**
+     * Aplica o time de um target a um viewer usando apenas o canal Netty do {@link User}
+     * e dados cacheados. Pode rodar em qualquer thread (inclusive na thread de pacotes).
+     */
+    private void applyPairToUser(UUID viewerId, User viewerUser, UUID targetId, TeamEntry entry) {
+        if (viewerId == null || viewerUser == null || targetId == null || entry == null) {
+            return;
+        }
+        NametagConfig config = plugin.config().getNametagConfig();
+        Component prefix = entry.prefix();
+        Component suffix = entry.suffix();
+        boolean obfuscated = isObfuscated(targetId);
+        if (obfuscated) {
+            prefix = EMPTY;
+            suffix = EMPTY;
+        } else if (config.isSortingApplyPrefix() && entry.relational()) {
+            // Relacionais dependem dos dois Players: o dreno na região do viewer atualiza depois.
+            prefix = EMPTY;
+            suffix = EMPTY;
+        }
+        NickHideManager nickHide = plugin.getNickHideManager();
+        String displayedName = nickHide == null
+                ? entry.name()
+                : nickHide.displayNameForViewer(viewerId, targetId, entry.name());
+        int hash = Objects.hash(entry.team(), displayedName, prefix, suffix);
+        if (NametagHandler.matches(viewerId, targetId, entry.team(), hash)) {
+            PacketMetrics.recordTeamEnsureSkipped();
+            return;
+        }
+        NametagHandler.ensureForUser(targetId, displayedName, viewerId, viewerUser,
+                entry.team(), prefix, suffix, hash);
+    }
+
+    /**
+     * Envia imediatamente o time de um target a todos os viewers online usando seus canais
+     * (fallback para a fila quando o viewer ainda não tem canal/está pronto).
+     */
+    private void dispatchTargetImmediate(UUID targetId) {
+        if (targetId == null) {
+            return;
+        }
+        TeamEntry entry = teamEntries.get(targetId);
+        if (entry == null) {
+            return;
+        }
+        NametagManager manager = plugin.getNametagManager();
+        if (onlineIds.isEmpty()) {
+            enqueuePairsForTarget(targetId);
+            return;
+        }
+        for (UUID viewerId : new ArrayList<>(onlineIds)) {
+            if (manager != null && !manager.isPacketsReady(viewerId)) {
+                pending.add(new Pair(viewerId, targetId));
+                continue;
+            }
+            User viewerUser = NametagHandler.user(viewerId);
+            if (viewerUser == null) {
+                pending.add(new Pair(viewerId, targetId));
+                continue;
+            }
+            applyPairToUser(viewerId, viewerUser, targetId, entry);
+        }
     }
 
     private void enqueuePairsForTarget(UUID targetId) {

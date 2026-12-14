@@ -25,6 +25,9 @@ permissions:
   anarchytags.nick.ofuscado.view:
     description: Vê nick em &8 de quem usa modo ofuscado
     default: op
+  anarchycore.escondernick.bypass:
+    description: Vê a identidade real de quem está com /escondernick ativo
+    default: op
   anarchytags.nick.invisible:
     description: Permite /escondernick invisivel (oculta a própria tag)
     default: op

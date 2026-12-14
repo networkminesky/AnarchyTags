@@ -10,7 +10,10 @@ import anarchy.minesky.tags.hook.VoiceChatBridge;
 import anarchy.minesky.tags.hook.VoicePlaceholderHook;
 import anarchy.minesky.tags.listener.PlayerListener;
 import anarchy.minesky.tags.listener.VanishListener;
+import anarchy.minesky.tags.messages.MessageManager;
+import anarchy.minesky.tags.nick.NickHideChatListener;
 import anarchy.minesky.tags.nick.NickHideManager;
+import anarchy.minesky.tags.nick.NickHidePacketListener;
 import anarchy.minesky.tags.nametags.NametagManager;
 import anarchy.minesky.tags.nametags.NametagScheduler;
 import anarchy.minesky.tags.nametags.PassengerMountListener;
@@ -35,6 +38,9 @@ import org.bukkit.plugin.ServicePriority;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.logging.Level;
 
 public final class AnarchyTags extends JavaPlugin {
@@ -42,6 +48,7 @@ public final class AnarchyTags extends JavaPlugin {
     private static AnarchyTags instance;
 
     private AnarchyTagsConfig config;
+    private MessageManager messageManager;
     private TabOrder tabOrder;
     private NametagManager nametagManager;
     private NametagScheduler nametagScheduler;
@@ -52,11 +59,16 @@ public final class AnarchyTags extends JavaPlugin {
     private PassengerMountListener passengerMountListener;
     private TagPlaceholder tagPlaceholder;
     private LuckPermsSortListener luckPermsSortListener;
+    private NickHidePacketListener nickHidePacketListener;
 
     @Override
     public void onEnable() {
         instance = this;
         saveDefaultConfig();
+
+        messageManager = new MessageManager(this);
+        messageManager.ensureFile();
+        messageManager.reload();
 
         config = new AnarchyTagsConfig(this);
         config.load();
@@ -72,6 +84,9 @@ public final class AnarchyTags extends JavaPlugin {
         nickHideManager.start();
         passengerMountListener = new PassengerMountListener(nametagManager);
         PacketEvents.getAPI().getEventManager().registerListener(passengerMountListener);
+        nickHidePacketListener = new NickHidePacketListener(this);
+        PacketEvents.getAPI().getEventManager().registerListener(nickHidePacketListener);
+        getServer().getPluginManager().registerEvents(new NickHideChatListener(this), this);
         registerTagPlaceholder();
         VoicePlaceholderHook.register();
         nametagScheduler.start();
@@ -217,6 +232,10 @@ public final class AnarchyTags extends JavaPlugin {
             PacketEvents.getAPI().getEventManager().unregisterListener(passengerMountListener);
             passengerMountListener = null;
         }
+        if (nickHidePacketListener != null) {
+            PacketEvents.getAPI().getEventManager().unregisterListener(nickHidePacketListener);
+            nickHidePacketListener = null;
+        }
         VoiceChatBridge.shutdown();
         VoicePlaceholderHook.unregister();
         if (tagPlaceholder != null) {
@@ -241,6 +260,7 @@ public final class AnarchyTags extends JavaPlugin {
             return false;
         }
         File file = new File(getDataFolder(), "config.yml");
+        File messagesFile = new File(getDataFolder(), "messages.yml");
         try {
             FoliaTasks.runAsync(this, () -> {
                 YamlConfiguration loaded;
@@ -250,8 +270,18 @@ public final class AnarchyTags extends JavaPlugin {
                     getLogger().log(Level.SEVERE, "Falha ao ler config.yml: " + e.getMessage(), e);
                     return;
                 }
+                String messagesContent;
                 try {
-                    Bukkit.getGlobalRegionScheduler().execute(this, () -> applyReload(loaded));
+                    messagesContent = messagesFile.exists()
+                            ? Files.readString(messagesFile.toPath(), StandardCharsets.UTF_8)
+                            : null;
+                } catch (IOException e) {
+                    getLogger().log(Level.SEVERE, "Falha ao ler messages.yml: " + e.getMessage(), e);
+                    messagesContent = null;
+                }
+                String finalMessagesContent = messagesContent;
+                try {
+                    Bukkit.getGlobalRegionScheduler().execute(this, () -> applyReload(loaded, finalMessagesContent));
                 } catch (RuntimeException e) {
                     getLogger().log(Level.SEVERE, "Falha ao agendar aplicação do reload: " + e.getMessage(), e);
                 }
@@ -263,11 +293,14 @@ public final class AnarchyTags extends JavaPlugin {
         }
     }
 
-    private void applyReload(YamlConfiguration loaded) {
+    private void applyReload(YamlConfiguration loaded, String messagesContent) {
         if (!isEnabled()) {
             return;
         }
         try {
+            if (messageManager != null) {
+                messageManager.applyContent(messagesContent);
+            }
             config.apply(loaded);
             nickHideManager.reload();
             TagsPlayerConfig.register(this, config.getNametagConfig(), config.getScoreboardConfig());
@@ -313,6 +346,10 @@ public final class AnarchyTags extends JavaPlugin {
 
     public AnarchyTagsConfig config() {
         return config;
+    }
+
+    public MessageManager getMessageManager() {
+        return messageManager;
     }
 
     public NametagManager getNametagManager() {

@@ -1,0 +1,82 @@
+# ---------------------------------- #
+#         AnarchyTags Messages       #
+# ---------------------------------- #
+# Todas as mensagens enviadas aos jogadores/CommandSender ficam aqui.
+# Cores: &a, &c, &l ... e &#RRGGBB (hexadecimal).
+# Placeholders: {prefix}, {player}, {target}, {fake}, {mode}, {tag},
+#               {time}, {permission}, {detail}, {version}, {label}, {value}, ...
+# Deixe uma mensagem vazia ("") para não enviar nada.
+
+prefix: ""
+
+general:
+  no-permission: "{prefix}&cVocê não tem permissão para usar este comando."
+  player-not-found: "{prefix}&cNenhum jogador encontrado: {player}"
+  player-only: "{prefix}&cEste comando só pode ser usado por jogadores."
+  usage-admin: "{prefix}&cUso: /{label} <reload | debug [jogador|reset]>"
+  info: "{prefix}&7AnarchyTags v{version} - /{label} reload | debug [jogador|reset]"
+  reload-started: "{prefix}&aConfigurações recarregadas."
+  reload-failed: "{prefix}&cErro ao recarregar. Verifique o console."
+  debug-reset: "{prefix}&7Contadores reiniciados."
+
+escondernick:
+  no-permission-use: "{prefix}&cRecurso exclusivo para VIPs. Adquira em &ehttps://minesky.com.br/#loja"
+  full-hidden-warning: "{prefix}&cDesative o modo invisível antes de ocultar seu nick."
+  quota-exhausted: "{prefix}&cSeu tempo diário de nick oculto acabou."
+  error-change: "{prefix}&cNão foi possível alterar seu nick agora."
+  enabled-detail: "para outros jogadores"
+  enabled-detail-fake: "como {fake}"
+  enabled-unlimited: "{prefix}&aSeu nick agora está oculto {detail}."
+  enabled-timed: "{prefix}&aSeu nick agora está oculto {detail} &7({time} restantes)."
+  disabled-unlimited: "{prefix}&7Seu nick voltou ao normal."
+  disabled-timed: "{prefix}&7Seu nick voltou ao normal. &8(Restam {time} hoje)"
+  nickline-no-permission: "{prefix}&cRecurso exclusivo para VIPs. Adquira em &ehttps://minesky.com.br/#loja"
+  nickline-enabled: "{prefix}&aNick ativado na tag."
+  nickline-disabled: "{prefix}&7Nick removido da tag."
+  invisible-others-no-permission: "{prefix}&cVocê não tem permissão para alterar a tag de outros jogadores."
+  target-not-found: "{prefix}&cNenhum jogador encontrado com esse nome."
+  invisible-no-permission: "{prefix}&cRecurso exclusivo para VIPs. Adquira em &ehttps://minesky.com.br/#loja"
+  invisible-error: "{prefix}&cNão foi possível alterar a visibilidade da tag."
+  invisible-self-hidden: "{prefix}&7Sua tag agora está oculta."
+  invisible-self-visible: "{prefix}&aSua tag agora está visível."
+  invisible-other-hidden: "{prefix}&7A tag de &f{name} &7agora está oculta."
+  invisible-other-visible: "{prefix}&aA tag de &f{name} &aagora está visível."
+  usage: "{prefix}&cUso: /escondernick | habilitar | invisivel [jogador]"
+  timer-expired: "{prefix}&cSeu tempo de nick oculto por hoje acabou."
+  timer-warning: "{prefix}&eAviso: restam {time} de nick oculto."
+
+debug:
+  title: "&fAnarchyTags Debug"
+  section:
+    packets: "&fPacotes"
+    tab: "&fTab / ordenação"
+    players: "&fJogadores"
+    visible: "&fTags visíveis"
+  online: "&7Online: &f{value}"
+  packets:
+    total: "&7Total: &f{value}"
+    teams: "&7Teams: &f{value}"
+    display: "&7Display: &f{value}"
+    voice: "&7Voice chat: &f{value}"
+  tab:
+    pending: "&7Pendentes: &f{value}"
+    full-sync: "&7Full sync: &f{value}"
+    active-teams: "&7Times ativos: &f{value}"
+  tags-3d: "&7Tags 3D: &f{value}"
+  tip: "&8Use /anarchytags debug reset para zerar os contadores."
+  player-list:
+    entry: "&7{player}: &f{value}"
+  player:
+    header: "&fJogador: {name}"
+    state: "&7Estado: &f{value}"
+    packets-in: "&7Pacotes em: &f{value}"
+    luckperms: "&7LuckPerms: &f{value}"
+    tab-team: "&7Tab team: &f{value}"
+    voice: "&7Voice: &f{value}"
+    nametag-missing: "&7Nametag: &fnão registrada"
+    tag3d: "&7Tag 3D: &f{value}"
+    scoreboard: "&7Scoreboard: &f{value}"
+  visible:
+    empty: "&7Nenhuma: &f—"
+    active: "&7Ativas: &f{value}"
+  not-computed: "(não calculado)"

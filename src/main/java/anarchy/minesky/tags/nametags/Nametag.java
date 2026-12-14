@@ -788,7 +788,14 @@ public class Nametag {
         boolean adminView = viewerSnapshot != null && viewerSnapshot.seeObfuscatedName();
         return switch (hideMode) {
             case OFF -> name;
-            case OBFUSCATED -> adminView ? "§8" + name : "§k" + name + "§r";
+            case OBFUSCATED -> {
+                if (adminView) {
+                    yield "§8" + name;
+                }
+                // Nunca coloca o nick real no metadata do TextDisplay: usa o fakeName.
+                String hiddenName = nickHide == null ? name : nickHide.sortNameFor(playerId, name);
+                yield "§k" + hiddenName + "§r";
+            }
             case FULL_HIDDEN -> name;
         };
     }

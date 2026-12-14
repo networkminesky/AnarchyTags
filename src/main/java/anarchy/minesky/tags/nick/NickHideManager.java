@@ -4,17 +4,36 @@ import anarchy.minesky.tags.AnarchyTags;
 import anarchy.minesky.tags.config.NickHideConfig;
 import anarchy.minesky.tags.nametags.Nametag;
 import anarchy.minesky.tags.nametags.NametagManager;
-import anarchy.minesky.tags.utils.TagChatTheme;
+import anarchy.minesky.tags.region.RegionSnapshot;
 import com.destroystokyo.paper.profile.PlayerProfile;
 import com.destroystokyo.paper.profile.ProfileProperty;
+import com.github.retrooper.packetevents.PacketEvents;
+import com.github.retrooper.packetevents.protocol.player.GameMode;
+import com.github.retrooper.packetevents.protocol.player.TextureProperty;
+import com.github.retrooper.packetevents.protocol.player.UserProfile;
+import com.github.retrooper.packetevents.util.Vector3d;
+import com.github.retrooper.packetevents.wrapper.PacketWrapper;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerDestroyEntities;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerPlayerInfoRemove;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerPlayerInfoUpdate;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerSpawnPlayer;
 import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
+import net.kyori.adventure.text.format.TextDecoration;
 import org.bukkit.Bukkit;
+import org.bukkit.Location;
 import org.bukkit.entity.Player;
 
+import java.security.SecureRandom;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
+import java.util.EnumSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -41,6 +60,24 @@ public final class NickHideManager {
 
     private static final String STEVE_TEXTURE =
             "eyJ0aW1lc3RhbXAiOjAsInByb2ZpbGVJZCI6Ijg2NjdiYTcxLWI4NWEtNDAwNC1hZjAzLTQ1OTkzOGQ1MzEzZSIsInByb2ZpbGVOYW1lIjoiU3RldmUifQ==";
+
+    private static final String FAKE_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
+    private static final int FAKE_NAME_LENGTH = 8;
+    private static final SecureRandom RANDOM = new SecureRandom();
+    private static final EnumSet<WrapperPlayServerPlayerInfoUpdate.Action> IDENTITY_ACTIONS = EnumSet.of(
+            WrapperPlayServerPlayerInfoUpdate.Action.ADD_PLAYER,
+            WrapperPlayServerPlayerInfoUpdate.Action.UPDATE_LISTED,
+            WrapperPlayServerPlayerInfoUpdate.Action.UPDATE_GAME_MODE,
+            WrapperPlayServerPlayerInfoUpdate.Action.UPDATE_LATENCY,
+            WrapperPlayServerPlayerInfoUpdate.Action.UPDATE_DISPLAY_NAME
+    );
+
+    /** Identidade falsa devolvida a viewers sem bypass enquanto o modo OBFUSCATED está ativo. */
+    public record FakeIdentity(UUID realUuid, String realName, String fakeName, UUID fakeUuid) {}
+
+    private final Map<UUID, FakeIdentity> identities = new ConcurrentHashMap<>();
+    private final Map<String, FakeIdentity> identitiesByName = new ConcurrentHashMap<>();
+    private final Set<String> usedFakeNames = ConcurrentHashMap.newKeySet();
 
     private final AnarchyTags plugin;
     private final NickHideStorage storage;
@@ -163,6 +200,190 @@ public final class NickHideManager {
         return getMode(targetId) != NickHideMode.FULL_HIDDEN;
     }
 
+    // ------------------------------------------------------------------
+    // Identidade falsa (anti-leak em pacotes: GameProfile.name / UUID)
+    // ------------------------------------------------------------------
+
+    /** Identidade ativa do alvo, ou {@code null}. Thread-safe. */
+    public FakeIdentity identity(UUID realUuid) {
+        return realUuid == null ? null : identities.get(realUuid);
+    }
+
+    /** Busca por nome real (usado em pacotes de time/chat). */
+    public FakeIdentity identityByRealName(String realName) {
+        return realName == null ? null : identitiesByName.get(realName);
+    }
+
+    public boolean hasIdentity(UUID realUuid) {
+        return realUuid != null && identities.containsKey(realUuid);
+    }
+
+    /** Nome usado para ordenar no tab (não vaza o nick real no nome do time). */
+    public String sortNameFor(UUID targetId, String realName) {
+        FakeIdentity identity = identities.get(targetId);
+        return identity == null ? realName : identity.fakeName();
+    }
+
+    /**
+     * Nome que o viewer deve ver: fakeName para viewers sem bypass (e != target),
+     * nome real para o próprio jogador, para bypass ou quando não há identidade.
+     * Pode ser chamado na região do viewer.
+     */
+    public String displayNameForViewer(Player viewer, UUID targetId, String realName) {
+        FakeIdentity identity = identities.get(targetId);
+        if (identity == null || viewer == null) {
+            return realName;
+        }
+        if (viewer.getUniqueId().equals(targetId) || canBypass(viewer)) {
+            return realName;
+        }
+        return identity.fakeName();
+    }
+
+    /**
+     * Variante por UUID (thread-safe, sem exigir a região do viewer). A checagem de bypass
+     * lê apenas a permissão do viewer, como já ocorre no listener de pacotes.
+     */
+    public String displayNameForViewer(UUID viewerId, UUID targetId, String realName) {
+        FakeIdentity identity = identities.get(targetId);
+        if (identity == null || viewerId == null) {
+            return realName;
+        }
+        if (viewerId.equals(targetId)) {
+            return realName;
+        }
+        Player viewer = Bukkit.getPlayer(viewerId);
+        if (viewer != null && canBypass(viewer)) {
+            return realName;
+        }
+        return identity.fakeName();
+    }
+
+    /** Token legacy `§k<fakeName>§r` para a nametag TextDisplay (ou o nome real). */
+    public String maskedToken(UUID realUuid, String realName) {
+        FakeIdentity identity = identities.get(realUuid);
+        return identity == null ? realName : "§k" + identity.fakeName() + "§r";
+    }
+
+    /** Componente obfuscado (TextDecoration.OBFUSCATED) com o fakeName. */
+    public Component maskedComponent(FakeIdentity identity) {
+        if (identity == null) {
+            return Component.empty();
+        }
+        return Component.text(identity.fakeName())
+                .color(NamedTextColor.WHITE)
+                .decorate(TextDecoration.OBFUSCATED);
+    }
+
+    /** Substitui o nick real pelo fakeName obfuscado dentro de um Component. */
+    public Component maskNameInComponent(Component component, UUID realUuid, String realName) {
+        if (component == null || realName == null || realName.isEmpty()) {
+            return component;
+        }
+        FakeIdentity identity = identities.get(realUuid);
+        if (identity == null) {
+            return component;
+        }
+        Component replacement = maskedComponent(identity);
+        return component.replaceText(builder -> builder.matchLiteral(realName).replacement(replacement));
+    }
+
+    /** Permissão configurável de bypass (+ legado anarchytags.nick.ofuscado.view). */
+    public boolean canBypass(Player viewer) {
+        if (viewer == null) {
+            return false;
+        }
+        String permission = plugin.config().getNickHideConfig().getBypassPermission();
+        if (permission != null && !permission.isBlank() && viewer.hasPermission(permission)) {
+            return true;
+        }
+        return !PERM_OBFUSCATED_VIEW.equals(permission) && viewer.hasPermission(PERM_OBFUSCATED_VIEW);
+    }
+
+    /** Permissão configurável para usar /escondernick. */
+    public boolean canUseObfuscated(Player player) {
+        if (player == null) {
+            return false;
+        }
+        return player.hasPermission(plugin.config().getNickHideConfig().getUsePermission());
+    }
+
+    /**
+     * Chamado no pre-login (async) para que a identidade falsa já exista antes dos
+     * primeiros pacotes de PlayerInfoUpdate do join. A validação de quota/permissão
+     * ocorre depois em {@link #restoreOnJoin(Player)}.
+     */
+    public void prepareJoinIdentity(UUID uuid, String name) {
+        if (uuid == null || name == null || name.isBlank()) {
+            return;
+        }
+        if (identities.containsKey(uuid)) {
+            return;
+        }
+        if (storage.readMode(uuid) != NickHideMode.OBFUSCATED) {
+            return;
+        }
+        ensureIdentity(uuid, name);
+    }
+
+    private FakeIdentity ensureIdentity(UUID uuid, String realName) {
+        FakeIdentity existing = identities.get(uuid);
+        if (existing != null) {
+            if (existing.realName().equals(realName)) {
+                return existing;
+            }
+            FakeIdentity updated = new FakeIdentity(uuid, realName, existing.fakeName(), existing.fakeUuid());
+            identitiesByName.remove(existing.realName(), existing);
+            identities.put(uuid, updated);
+            identitiesByName.put(realName, updated);
+            return updated;
+        }
+        String fakeName = randomFakeName();
+        UUID fakeUuid = UUID.randomUUID();
+        while (fakeUuid.equals(uuid)) {
+            fakeUuid = UUID.randomUUID();
+        }
+        FakeIdentity created = new FakeIdentity(uuid, realName, fakeName, fakeUuid);
+        identities.put(uuid, created);
+        identitiesByName.put(realName, created);
+        return created;
+    }
+
+    private FakeIdentity removeIdentity(UUID uuid) {
+        if (uuid == null) {
+            return null;
+        }
+        FakeIdentity removed = identities.remove(uuid);
+        if (removed != null) {
+            identitiesByName.remove(removed.realName(), removed);
+            usedFakeNames.remove(removed.fakeName());
+        }
+        return removed;
+    }
+
+    private void clearIdentities() {
+        identities.clear();
+        identitiesByName.clear();
+        usedFakeNames.clear();
+    }
+
+    private String randomFakeName() {
+        for (int attempt = 0; attempt < 64; attempt++) {
+            StringBuilder builder = new StringBuilder(FAKE_NAME_LENGTH);
+            for (int i = 0; i < FAKE_NAME_LENGTH; i++) {
+                builder.append(FAKE_ALPHABET.charAt(RANDOM.nextInt(FAKE_ALPHABET.length())));
+            }
+            String candidate = builder.toString();
+            if (usedFakeNames.add(candidate)) {
+                return candidate;
+            }
+        }
+        // Fallback determinístico se o espaço de nomes estiver saturado (improvável).
+        String fallback = UUID.randomUUID().toString().replace("-", "").substring(0, FAKE_NAME_LENGTH);
+        usedFakeNames.add(fallback);
+        return fallback;
+    }
+
     /** Executa na região dona do jogador (chamado pelo {@code NametagManager#startJoin}). */
     public void restoreOnJoin(Player player) {
         if (player == null) {
@@ -170,9 +391,14 @@ public final class NickHideManager {
         }
         UUID id = player.getUniqueId();
         durationCache.put(id, plugin.config().getNickHideConfig().durationMillisFor(player));
+        boolean hadIdentity = identities.containsKey(id);
 
         NickHideMode stored = storage.readMode(id);
         if (stored == NickHideMode.FULL_HIDDEN && !player.hasPermission(PERM_INVISIBLE)) {
+            stored = NickHideMode.OFF;
+            storage.writeMode(id, NickHideMode.OFF);
+        }
+        if (stored == NickHideMode.OBFUSCATED && !canUseObfuscated(player)) {
             stored = NickHideMode.OFF;
             storage.writeMode(id, NickHideMode.OFF);
         }
@@ -192,6 +418,19 @@ public final class NickHideManager {
         }
         if (stored == NickHideMode.OBFUSCATED) {
             beginObfuscatedSession(id);
+            if (!hadIdentity) {
+                // Sem preparo no pre-login (ex.: plugin carregado com jogador online):
+                // cria agora e reenvia a identidade para quem já estava vendo o nick real.
+                FakeIdentity created = ensureIdentity(id, player.getName());
+                refreshIdentityForViewers(player, null, created);
+            } else {
+                ensureIdentity(id, player.getName());
+            }
+        } else {
+            FakeIdentity removed = removeIdentity(id);
+            if (removed != null) {
+                refreshIdentityForViewers(player, removed, null);
+            }
         }
         if (stored != NickHideMode.OFF || !nickLine) {
             scheduleOnOwner(player, () -> applyVisualState(player, false));
@@ -199,7 +438,7 @@ public final class NickHideManager {
     }
 
     public NickHideToggleResult toggleObfuscated(Player player) {
-        if (player == null || !player.isOnline() || !player.hasPermission(PERM_OBFUSCATED)) {
+        if (player == null || !player.isOnline() || !canUseObfuscated(player)) {
             return NickHideToggleResult.DENIED;
         }
         NickHideMode current = getMode(player);
@@ -350,6 +589,7 @@ public final class NickHideManager {
         nickLineEnabled.remove(id);
         quotas.remove(id);
         durationCache.remove(id);
+        removeIdentity(id);
     }
 
     private NickHideMode nextInvisibleMode(UUID targetId) {
@@ -362,8 +602,12 @@ public final class NickHideManager {
     private void applyMode(Player player, NickHideMode mode) {
         UUID id = player.getUniqueId();
         NickHideMode previous = getMode(id);
-        if (previous == NickHideMode.OBFUSCATED && mode != NickHideMode.OBFUSCATED) {
+        boolean wasObfuscated = previous == NickHideMode.OBFUSCATED;
+        FakeIdentity previousIdentity = null;
+
+        if (wasObfuscated && mode != NickHideMode.OBFUSCATED) {
             endObfuscatedSession(id, true);
+            previousIdentity = removeIdentity(id);
         }
         if (mode == NickHideMode.OFF) {
             active.remove(id);
@@ -374,8 +618,153 @@ public final class NickHideManager {
         }
         if (mode == NickHideMode.OBFUSCATED) {
             beginObfuscatedSession(id);
+            FakeIdentity identity = ensureIdentity(id, player.getName());
+            if (!wasObfuscated) {
+                refreshIdentityForViewers(player, null, identity);
+            }
+        } else if (wasObfuscated) {
+            refreshIdentityForViewers(player, previousIdentity, null);
         }
         scheduleOnOwner(player, () -> applyVisualState(player, true));
+    }
+
+    /**
+     * Envia a troca de identidade (real <-> fake) para todos os viewers na região dona.
+     * O self e viewers com bypass nunca são alterados.
+     *
+     * @param oldIdentity identidade que o viewer conhecia ({@code null} = real)
+     * @param newIdentity identidade nova ({@code null} = real)
+     */
+    private void refreshIdentityForViewers(Player target, FakeIdentity oldIdentity, FakeIdentity newIdentity) {
+        if (target == null || !plugin.isEnabled() || !target.isOnline()) {
+            return;
+        }
+        UUID targetId = target.getUniqueId();
+        String realName = target.getName();
+        UUID oldUuid = oldIdentity != null ? oldIdentity.fakeUuid() : targetId;
+        UUID newUuid = newIdentity != null ? newIdentity.fakeUuid() : targetId;
+
+        UserProfile newProfile = buildUserProfile(target, newIdentity);
+        Component newDisplayName = newIdentity != null
+                ? maskedComponent(newIdentity)
+                : defaultListName(target, realName);
+        int latency = Math.max(0, target.getPing());
+        GameMode gameMode = toPacketGameMode(target.getGameMode());
+        int entityId = target.getEntityId();
+        Location location = target.getLocation();
+        Vector3d position = new Vector3d(location.getX(), location.getY(), location.getZ());
+        float yaw = location.getYaw();
+        float pitch = location.getPitch();
+
+        NametagManager nametagManager = plugin.getNametagManager();
+        Nametag targetTag = nametagManager == null ? null : nametagManager.get(target);
+        UUID targetWorldId = target.getWorld() == null ? null : target.getWorld().getUID();
+
+        for (Player viewer : Bukkit.getOnlinePlayers()) {
+            if (viewer == null) {
+                continue;
+            }
+            UUID viewerId = viewer.getUniqueId();
+            if (viewerId.equals(targetId) || canBypass(viewer)) {
+                continue;
+            }
+            boolean externalVisible = nametagManager == null
+                    || nametagManager.passesExternalVisibility(viewer, target);
+            // Remove o que o viewer conhecia; se não for visível (Fog of War/vanish), não re-adiciona.
+            sendSilently(viewer, new WrapperPlayServerPlayerInfoRemove(oldUuid));
+            if (!externalVisible) {
+                continue;
+            }
+
+            WrapperPlayServerPlayerInfoUpdate.PlayerInfo info =
+                    new WrapperPlayServerPlayerInfoUpdate.PlayerInfo(
+                            newProfile, true, latency, gameMode, newDisplayName, null, 0, true);
+            sendSilently(viewer, new WrapperPlayServerPlayerInfoUpdate(EnumSet.copyOf(IDENTITY_ACTIONS), info));
+
+            Boolean trackingState = nametagManager == null ? null : nametagManager.trackingState(viewerId, targetId);
+            RegionSnapshot viewerSnapshot = nametagManager == null ? null : nametagManager.snapshots().get(viewerId);
+            boolean sameWorld = viewerSnapshot != null && targetWorldId != null
+                    && targetWorldId.equals(viewerSnapshot.worldId());
+            boolean tracking = nametagManager != null
+                    && (Boolean.TRUE.equals(trackingState)
+                    || (targetTag != null && targetTag.getViewers().contains(viewerId))
+                    || (trackingState == null && sameWorld));
+            if (tracking) {
+                sendSilently(viewer, new WrapperPlayServerDestroyEntities(entityId));
+                sendSilently(viewer, new WrapperPlayServerSpawnPlayer(
+                        entityId, newUuid, position, yaw, pitch, Collections.emptyList()));
+                if (targetTag != null && !targetTag.isDisposed() && targetTag.getViewers().contains(viewerId)) {
+                    RegionSnapshot snapshot = nametagManager.snapshots().get(viewerId);
+                    if (snapshot != null) {
+                        // Re-monta a TextDisplay no player recém-spawnado.
+                        targetTag.hide(viewerId);
+                        targetTag.show(snapshot);
+                    }
+                }
+            }
+        }
+
+        if (nametagManager != null) {
+            nametagManager.tabOrder().recompute(target);
+        }
+    }
+
+    private UserProfile buildUserProfile(Player target, FakeIdentity identity) {
+        if (identity == null) {
+            return new UserProfile(target.getUniqueId(), target.getName(), copyTextures(target, false));
+        }
+        boolean stripTextures = plugin.config().getNickHideConfig().isSpoofSkin();
+        return new UserProfile(identity.fakeUuid(), identity.fakeName(), copyTextures(target, stripTextures));
+    }
+
+    private List<TextureProperty> copyTextures(Player target, boolean stripTextures) {
+        PlayerProfile profile = target.getPlayerProfile();
+        if (profile == null) {
+            return List.of();
+        }
+        Collection<ProfileProperty> properties = profile.getProperties();
+        if (properties == null || properties.isEmpty()) {
+            return List.of();
+        }
+        List<TextureProperty> textures = new ArrayList<>(properties.size());
+        for (ProfileProperty property : properties) {
+            if (property == null) {
+                continue;
+            }
+            if (stripTextures && "textures".equalsIgnoreCase(property.getName())) {
+                continue;
+            }
+            textures.add(new TextureProperty(property.getName(), property.getValue(), property.getSignature()));
+        }
+        return textures;
+    }
+
+    private Component defaultListName(Player target, String realName) {
+        Component listName = target.playerListName();
+        return listName != null ? listName : Component.text(realName);
+    }
+
+    private static GameMode toPacketGameMode(org.bukkit.GameMode mode) {
+        if (mode == null) {
+            return GameMode.SURVIVAL;
+        }
+        return switch (mode) {
+            case CREATIVE -> GameMode.CREATIVE;
+            case ADVENTURE -> GameMode.ADVENTURE;
+            case SPECTATOR -> GameMode.SPECTATOR;
+            default -> GameMode.SURVIVAL;
+        };
+    }
+
+    private static void sendSilently(Player viewer, PacketWrapper<?> wrapper) {
+        if (viewer == null || wrapper == null) {
+            return;
+        }
+        try {
+            PacketEvents.getAPI().getPlayerManager().sendPacketSilently(viewer, wrapper);
+        } catch (RuntimeException ignored) {
+            // Conexão encerrando.
+        }
     }
 
     /** Deve rodar na região dona do jogador. */
@@ -482,7 +871,7 @@ public final class NickHideManager {
     /** Deve rodar na região dona do jogador. */
     private void expireObfuscated(Player player) {
         setMode(player, NickHideMode.OFF);
-        player.sendMessage(TagChatTheme.danger("Tempo esgotado", "Nick ofuscado encerrado por hoje"));
+        plugin.getMessageManager().send(player, "escondernick.timer-expired");
     }
 
     /** Deve rodar na região dona do jogador. */
@@ -504,11 +893,8 @@ public final class NickHideManager {
             return;
         }
         flushQuota(player.getUniqueId(), true);
-        player.sendMessage(TagChatTheme.warningWithTime(
-                "Restam ",
-                formatDuration(remaining),
-                " de nick ofuscado"
-        ));
+        plugin.getMessageManager().send(player, "escondernick.timer-warning",
+                "time", formatDuration(remaining));
     }
 
     private void beginObfuscatedSession(UUID id) {
@@ -625,7 +1011,7 @@ public final class NickHideManager {
     }
 
     /** Reaplica a skin na região dona, mantendo o perfil salvo até a task rodar. */
-    private void scheduleRestoreSkin(UUID id) {
+    private void scheduleRestoreSkin(UUID id, FakeIdentity oldIdentity) {
         Player player = Bukkit.getPlayer(id);
         if (player == null) {
             savedProfiles.remove(id);
@@ -634,8 +1020,13 @@ public final class NickHideManager {
         try {
             player.getScheduler().run(plugin, task -> {
                 PlayerProfile saved = savedProfiles.remove(id);
-                if (saved != null && player.isOnline()) {
-                    player.setPlayerProfile(copyProfile(saved));
+                if (player.isOnline()) {
+                    if (saved != null) {
+                        player.setPlayerProfile(copyProfile(saved));
+                    }
+                    if (oldIdentity != null) {
+                        refreshIdentityForViewers(player, oldIdentity, null);
+                    }
                 }
             }, () -> savedProfiles.remove(id));
         } catch (RuntimeException e) {
@@ -651,7 +1042,8 @@ public final class NickHideManager {
                 endObfuscatedSession(id, true);
                 active.remove(id);
                 storage.writeMode(id, NickHideMode.OFF);
-                scheduleRestoreSkin(id);
+                FakeIdentity removed = removeIdentity(id);
+                scheduleRestoreSkin(id, removed);
             }
         }
     }
@@ -674,6 +1066,7 @@ public final class NickHideManager {
         active.clear();
         nickLineEnabled.clear();
         quotas.clear();
+        clearIdentities();
     }
 
     /**

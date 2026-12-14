@@ -3,7 +3,6 @@ package anarchy.minesky.tags.command;
 import anarchy.minesky.tags.AnarchyTags;
 import anarchy.minesky.tags.debug.PacketMetrics;
 import anarchy.minesky.tags.debug.TagsDebugReport;
-import anarchy.minesky.tags.utils.TagChatTheme;
 import org.bukkit.Bukkit;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
@@ -28,54 +27,44 @@ public class AnarchyTagsCommand implements CommandExecutor, TabCompleter {
     @Override
     public boolean onCommand(@NotNull CommandSender sender, @NotNull Command command, @NotNull String label, @NotNull String[] args) {
         if (args.length == 0) {
-            sender.sendMessage(TagChatTheme.lineWithValue(
-                    "AnarchyTags",
-                    TagChatTheme.ACCENT,
-                    "v",
-                    plugin.getPluginMeta().getVersion(),
-                    " — /" + label + " reload | debug [jogador|reset]"
-            ));
+            plugin.getMessageManager().send(sender, "general.info",
+                    "version", plugin.getPluginMeta().getVersion(),
+                    "label", label);
             return true;
         }
 
         if (args[0].equalsIgnoreCase("reload")) {
             if (!sender.hasPermission("anarchytags.admin")) {
-                sender.sendMessage(TagChatTheme.danger("Sem permissão", "Requer anarchytags.admin"));
+                plugin.getMessageManager().send(sender, "general.no-permission",
+                        "permission", "anarchytags.admin");
                 return true;
             }
             boolean ok = plugin.reloadPlugin();
             if (ok) {
-                sender.sendMessage(TagChatTheme.positive(
-                        "Recarga iniciada",
-                        "Configuração lida em async e aplicada na thread global"
-                ));
+                plugin.getMessageManager().send(sender, "general.reload-started");
             } else {
-                sender.sendMessage(TagChatTheme.danger("Erro ao recarregar", "Veja o console do servidor"));
+                plugin.getMessageManager().send(sender, "general.reload-failed");
             }
             return true;
         }
 
         if (args[0].equalsIgnoreCase("debug")) {
             if (!sender.hasPermission("anarchytags.admin")) {
-                sender.sendMessage(TagChatTheme.danger("Sem permissão", "Requer anarchytags.admin"));
+                plugin.getMessageManager().send(sender, "general.no-permission",
+                        "permission", "anarchytags.admin");
                 return true;
             }
             if (args.length >= 2 && args[1].equalsIgnoreCase("reset")) {
                 PacketMetrics.reset();
-                sender.sendMessage(TagChatTheme.positive("Contadores zerados", "Métricas de pacotes reiniciadas"));
+                plugin.getMessageManager().send(sender, "general.debug-reset");
                 return true;
             }
             Player focus = null;
             if (args.length >= 2) {
                 focus = Bukkit.getPlayer(args[1]);
                 if (focus == null) {
-                    sender.sendMessage(TagChatTheme.lineWithValue(
-                            "Jogador não encontrado",
-                            TagChatTheme.DANGER,
-                            "",
-                            args[1],
-                            ""
-                    ));
+                    plugin.getMessageManager().send(sender, "general.player-not-found",
+                            "player", args[1]);
                     return true;
                 }
             }
@@ -83,7 +72,7 @@ public class AnarchyTagsCommand implements CommandExecutor, TabCompleter {
             return true;
         }
 
-        sender.sendMessage(TagChatTheme.accent("Uso", "/" + label + " reload | debug [jogador|reset]"));
+        plugin.getMessageManager().send(sender, "general.usage-admin", "label", label);
         return true;
     }
 

@@ -151,6 +151,13 @@ nick-hide:
   duration-minutes: 20
   # Aviso quando faltar este tempo (90 = 1 minuto e 30s)
   warn-remaining-seconds: 90
+  # Remove a property textures do GameProfile enviado a viewers sem bypass
+  # (o Base64 da textura contém o profileName real).
+  spoof-skin: true
+  # Permissão de quem vê o nick real e não recebe identidade falsa.
+  bypass-permission: "anarchycore.escondernick.bypass"
+  # Permissão para ativar o próprio nick ofuscado (/escondernick).
+  use-permission: "anarchytags.nick.ofuscado"
   # Minutos por grupo LuckPerms. Usa o maior entre os grupos do jogador.
   # -1 = ilimitado. Se nenhum grupo listado casar, usa duration-minutes.
   group-durations:

@@ -6,6 +6,7 @@ import anarchy.minesky.tags.nametags.Nametag;
 import anarchy.minesky.tags.nametags.NametagManager;
 import anarchy.minesky.tags.nametags.PlayerConfigPreferenceWatcher;
 import anarchy.minesky.tags.region.RegionSnapshot;
+import anarchy.minesky.tags.sorting.TabOrder;
 import anarchy.minesky.tags.util.FoliaTasks;
 import anarchy.minesky.tags.utils.handlers.NametagHandler;
 import io.papermc.paper.event.player.PlayerClientLoadedWorldEvent;
@@ -19,6 +20,7 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerGameModeChangeEvent;
+import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
 import org.bukkit.event.player.PlayerTeleportEvent;
@@ -36,6 +38,35 @@ public class PlayerListener implements Listener {
         this.plugin = plugin;
         this.nametagManager = plugin.getNametagManager();
         this.preferenceWatcher = plugin.getPreferenceWatcher();
+    }
+
+    /**
+     * Join imediato: pré-calcula a chave de ordenação e sincroniza os times do Tab nos
+     * dois sentidos sem esperar o dreno/update-interval.
+     */
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void onPlayerJoin(PlayerJoinEvent event) {
+        Player player = event.getPlayer();
+        NametagManager manager = plugin.getNametagManager();
+        if (manager == null) {
+            return;
+        }
+        TabOrder tabOrder = manager.tabOrder();
+        if (tabOrder == null) {
+            return;
+        }
+        tabOrder.prepareJoinIdentity(player.getUniqueId(), player.getName());
+        if (!plugin.config().getNametagConfig().isSortingEnabled()) {
+            return;
+        }
+        FoliaTasks.runOnEntity(plugin, player, () -> {
+            if (!plugin.isEnabled() || !player.isOnline()) {
+                return;
+            }
+            tabOrder.registerPlayer(player);
+            tabOrder.prepareTarget(player);
+            tabOrder.syncJoinImmediate(player);
+        });
     }
 
     @EventHandler

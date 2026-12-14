@@ -20,6 +20,9 @@ public final class NickHideConfig {
     private long defaultDurationMillis;
     private long warnRemainingMillis;
     private Map<String, Long> groupDurations = Map.of();
+    private volatile boolean spoofSkin = true;
+    private volatile String bypassPermission = "anarchycore.escondernick.bypass";
+    private volatile String usePermission = "anarchytags.nick.ofuscado";
 
     public NickHideConfig(AnarchyTags plugin) {
         this.plugin = plugin;
@@ -32,6 +35,11 @@ public final class NickHideConfig {
     public void load(FileConfiguration config) {
         defaultDurationMillis = minutesToMillis(config.getInt("nick-hide.duration-minutes", 20));
         warnRemainingMillis = Math.max(0, config.getInt("nick-hide.warn-remaining-seconds", 90)) * 1000L;
+        spoofSkin = config.getBoolean("nick-hide.spoof-skin", true);
+        String bypass = config.getString("nick-hide.bypass-permission", "anarchycore.escondernick.bypass");
+        bypassPermission = (bypass == null || bypass.isBlank()) ? "anarchycore.escondernick.bypass" : bypass.trim();
+        String use = config.getString("nick-hide.use-permission", "anarchytags.nick.ofuscado");
+        usePermission = (use == null || use.isBlank()) ? "anarchytags.nick.ofuscado" : use.trim();
 
         Map<String, Long> groups = new HashMap<>();
         ConfigurationSection section = config.getConfigurationSection("nick-hide.group-durations");
@@ -63,6 +71,21 @@ public final class NickHideConfig {
 
     public long getWarnRemainingMillis() {
         return warnRemainingMillis;
+    }
+
+    /** Remove a property {@code textures} do GameProfile enviado a quem não tem bypass. */
+    public boolean isSpoofSkin() {
+        return spoofSkin;
+    }
+
+    /** Permissão que enxerga a identidade real. */
+    public String getBypassPermission() {
+        return bypassPermission;
+    }
+
+    /** Permissão para usar /escondernick (ofuscar o próprio nick). */
+    public String getUsePermission() {
+        return usePermission;
     }
 
     public boolean isUnlimited(long durationMillis) {
