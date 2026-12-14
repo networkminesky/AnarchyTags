@@ -206,7 +206,8 @@ public class PlayerListener implements Listener {
             return;
         }
         Player player = event.getPlayer();
-        nametagManager.captureSnapshot(player);
+        // isSneaking() é o NOVO estado; player.isSneaking() ainda pode ser o antigo aqui.
+        nametagManager.captureSnapshot(player, event.isSneaking());
         Nametag nametag = nametagManager.get(player);
         if (nametag == null) {
             return;

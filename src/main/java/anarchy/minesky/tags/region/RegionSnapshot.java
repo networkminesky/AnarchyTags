@@ -40,6 +40,17 @@ public record RegionSnapshot(
 
     /** Deve ser invocado apenas na região dona do jogador. */
     public static RegionSnapshot capture(Player player, NametagConfig config) {
+        return capture(player, config, player != null && player.isSneaking());
+    }
+
+    /**
+     * Deve ser invocado apenas na região dona do jogador.
+     *
+     * @param sneaking estado explícito — use {@code PlayerToggleSneakEvent#isSneaking()},
+     *                 porque dentro do evento {@code player.isSneaking()} ainda pode ser o
+     *                 estado antigo.
+     */
+    public static RegionSnapshot capture(Player player, NametagConfig config, boolean sneaking) {
         if (player == null) {
             return null;
         }
@@ -57,7 +68,7 @@ public record RegionSnapshot(
                 location.getZ(),
                 player.isOnline(),
                 player.isDead(),
-                player.isSneaking(),
+                sneaking,
                 player.isInvisible(),
                 VanishUtil.isVanished(player),
                 player.getGameMode(),

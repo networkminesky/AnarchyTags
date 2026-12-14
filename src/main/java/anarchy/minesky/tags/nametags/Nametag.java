@@ -422,6 +422,7 @@ public class Nametag {
             return false;
         }
         refreshEntityIdentity();
+        boolean sneakChanged = this.sneaking != self.sneaking();
         this.sneaking = self.sneaking();
         if (!self.online() || self.dead()) {
             hideForAll();
@@ -465,6 +466,11 @@ public class Nametag {
             } else {
                 display.forget(viewerId);
             }
+        }
+
+        // Convergência: se o evento de sneak foi perdido/atrasado, aplica o estado real.
+        if (sneakChanged && !viewers.isEmpty()) {
+            updateSeeThrough();
         }
         return true;
     }
@@ -572,11 +578,9 @@ public class Nametag {
         if (disposed) {
             return;
         }
+        // O evento roda na região dona e já traz o NOVO estado. Não sobrescrever com
+        // o snapshot (player.isSneaking() ainda pode estar no estado antigo).
         this.sneaking = isSneaking;
-        RegionSnapshot self = manager.snapshots().get(playerId);
-        if (self != null) {
-            this.sneaking = self.sneaking();
-        }
         updateSeeThrough();
     }
 

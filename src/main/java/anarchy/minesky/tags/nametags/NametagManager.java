@@ -67,6 +67,11 @@ public class NametagManager implements AnarchyTagsAPI {
         return snapshots.capture(player);
     }
 
+    /** Deve rodar na região dona do jogador; usa o novo estado de sneak explicitamente. */
+    public RegionSnapshot captureSnapshot(Player player, boolean sneaking) {
+        return snapshots.capture(player, sneaking);
+    }
+
     /**
      * Marca os jogadores já online no {@code bootstrapOnlinePlayers()} (load/reload).
      * Só os pares entre eles herdam o estado UNKNOWN.

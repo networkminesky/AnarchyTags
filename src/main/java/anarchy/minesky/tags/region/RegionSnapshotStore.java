@@ -28,7 +28,21 @@ public final class RegionSnapshotStore {
         if (player == null) {
             return null;
         }
-        RegionSnapshot snapshot = RegionSnapshot.capture(player, plugin.config().getNametagConfig());
+        return store(RegionSnapshot.capture(player, plugin.config().getNametagConfig()));
+    }
+
+    /**
+     * Deve rodar na região dona do jogador. Use o valor explícito do
+     * {@code PlayerToggleSneakEvent} para não gravar o estado antigo.
+     */
+    public RegionSnapshot capture(Player player, boolean sneaking) {
+        if (player == null) {
+            return null;
+        }
+        return store(RegionSnapshot.capture(player, plugin.config().getNametagConfig(), sneaking));
+    }
+
+    private RegionSnapshot store(RegionSnapshot snapshot) {
         if (snapshot != null) {
             snapshots.put(snapshot.playerId(), snapshot);
         }
