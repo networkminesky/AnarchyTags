@@ -1,6 +1,7 @@
 package anarchy.minesky.tags.nick;
 
 import anarchy.minesky.tags.AnarchyTags;
+import anarchy.minesky.tags.api.NickHideStateChangeEvent;
 import anarchy.minesky.tags.config.NickHideConfig;
 import anarchy.minesky.tags.nametags.Nametag;
 import anarchy.minesky.tags.nametags.NametagManager;
@@ -19,7 +20,11 @@ import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerPl
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerSpawnPlayer;
 import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.TextComponent;
+import net.kyori.adventure.text.TranslatableComponent;
+import net.kyori.adventure.text.event.HoverEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
+import net.kyori.adventure.text.format.Style;
 import net.kyori.adventure.text.format.TextDecoration;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
@@ -31,11 +36,16 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Gerencia o nick ofuscado ({@code &k}) e o modo invisível.
@@ -214,6 +224,55 @@ public final class NickHideManager {
         return realName == null ? null : identitiesByName.get(realName);
     }
 
+    /** Busca por nome real sem diferenciar maiúsculas/minúsculas (tab-complete). */
+    public FakeIdentity identityByRealNameIgnoreCase(String realName) {
+        if (realName == null || realName.isEmpty()) {
+            return null;
+        }
+        FakeIdentity exact = identitiesByName.get(realName);
+        if (exact != null) {
+            return exact;
+        }
+        for (FakeIdentity identity : identities.values()) {
+            if (identity != null && identity.realName() != null
+                    && identity.realName().equalsIgnoreCase(realName)) {
+                return identity;
+            }
+        }
+        return null;
+    }
+
+    /** Resolve o UUID real a partir de um UUID real ou de um {@code fakeUuid} ativo. */
+    public UUID resolveRealUuid(UUID uuid) {
+        if (uuid == null) {
+            return null;
+        }
+        FakeIdentity direct = identities.get(uuid);
+        if (direct != null) {
+            return direct.realUuid();
+        }
+        for (FakeIdentity identity : identities.values()) {
+            if (identity != null && uuid.equals(identity.fakeUuid())) {
+                return identity.realUuid();
+            }
+        }
+        return null;
+    }
+
+    /** Resolve o UUID real a partir de um {@code fakeName} ativo (case-insensitive). */
+    public UUID resolveRealUuidByFakeName(String fakeName) {
+        if (fakeName == null || fakeName.isEmpty()) {
+            return null;
+        }
+        for (FakeIdentity identity : identities.values()) {
+            if (identity != null && identity.fakeName() != null
+                    && identity.fakeName().equalsIgnoreCase(fakeName)) {
+                return identity.realUuid();
+            }
+        }
+        return null;
+    }
+
     public boolean hasIdentity(UUID realUuid) {
         return realUuid != null && identities.containsKey(realUuid);
     }
@@ -286,6 +345,256 @@ public final class NickHideManager {
         }
         Component replacement = maskedComponent(identity);
         return component.replaceText(builder -> builder.matchLiteral(realName).replacement(replacement));
+    }
+
+    /**
+     * Mascara recursivamente o nick real de <b>qualquer</b> jogador com identidade falsa ativa
+     * em texto, argumentos de componentes traduzíveis (ex.: mensagens de morte), filhos e
+     * hover events ({@code SHOW_TEXT} / {@code SHOW_ENTITY}).
+     *
+     * @param viewerId jogador que vai receber o componente; seu próprio nick nunca é mascarado
+     *                 quando {@code viewerId == target}. {@code null} mascara todos.
+     */
+    public Component maskHiddenNames(Component component, UUID viewerId) {
+        if (component == null || identities.isEmpty()) {
+            return component;
+        }
+        MaskContext ctx = buildMaskContext(viewerId);
+        if (ctx == null) {
+            return component;
+        }
+        return maskRecursive(component, ctx);
+    }
+
+    /** Variante que mascara todas as identidades ativas (ex.: console). */
+    public Component maskHiddenNames(Component component) {
+        return maskHiddenNames(component, null);
+    }
+
+    /**
+     * Versão para texto simples/legado: troca nomes reais de identidades ocultas por
+     * {@code §k<fakeName>§r}, com boundary seguro e case-insensitive.
+     */
+    public String maskHiddenNames(String text, UUID viewerId) {
+        if (text == null || text.isEmpty() || identities.isEmpty()) {
+            return text;
+        }
+        MaskContext ctx = buildMaskContext(viewerId);
+        if (ctx == null) {
+            return text;
+        }
+        Matcher matcher = ctx.pattern.matcher(text);
+        StringBuilder builder = new StringBuilder(text.length() + 16);
+        boolean found = false;
+        while (matcher.find()) {
+            found = true;
+            String matched = matcher.group(1);
+            FakeIdentity identity = ctx.resolve(matched);
+            String replacement = identity != null
+                    ? "§k" + identity.fakeName() + "§r"
+                    : matched;
+            matcher.appendReplacement(builder, Matcher.quoteReplacement(replacement));
+        }
+        if (!found) {
+            return text;
+        }
+        matcher.appendTail(builder);
+        return builder.toString();
+    }
+
+    private static final class MaskContext {
+        final Pattern pattern;
+        final Map<String, FakeIdentity> byLowerName;
+        final Set<UUID> realIds;
+
+        MaskContext(Pattern pattern, Map<String, FakeIdentity> byLowerName, Set<UUID> realIds) {
+            this.pattern = pattern;
+            this.byLowerName = byLowerName;
+            this.realIds = realIds;
+        }
+
+        FakeIdentity resolve(String matched) {
+            return matched == null ? null : byLowerName.get(matched.toLowerCase(Locale.ROOT));
+        }
+
+        boolean contains(FakeIdentity identity) {
+            return identity != null && realIds.contains(identity.realUuid());
+        }
+    }
+
+    private MaskContext buildMaskContext(UUID viewerId) {
+        List<FakeIdentity> active = new ArrayList<>();
+        for (FakeIdentity identity : identities.values()) {
+            if (identity == null || identity.realName() == null || identity.realName().isEmpty()) {
+                continue;
+            }
+            if (viewerId != null && viewerId.equals(identity.realUuid())) {
+                continue;
+            }
+            active.add(identity);
+        }
+        if (active.isEmpty()) {
+            return null;
+        }
+        // Nomes mais longos primeiro evitam que um prefixo de outro nome seja mascarado antes.
+        active.sort((a, b) -> Integer.compare(b.realName().length(), a.realName().length()));
+        StringBuilder regex = new StringBuilder("(?<![A-Za-z0-9_])(");
+        Map<String, FakeIdentity> byName = new HashMap<>();
+        Set<UUID> realIds = new java.util.HashSet<>();
+        for (int i = 0; i < active.size(); i++) {
+            FakeIdentity identity = active.get(i);
+            if (i > 0) {
+                regex.append('|');
+            }
+            regex.append(Pattern.quote(identity.realName()));
+            byName.put(identity.realName().toLowerCase(Locale.ROOT), identity);
+            realIds.add(identity.realUuid());
+        }
+        regex.append(")(?![A-Za-z0-9_])");
+        Pattern pattern = Pattern.compile(regex.toString(), Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+        return new MaskContext(pattern, byName, realIds);
+    }
+
+    private Component maskRecursive(Component component, MaskContext ctx) {
+        if (component == null) {
+            return null;
+        }
+        Style maskedStyle = maskStyle(component.style(), ctx);
+        List<? extends Component> originalChildren = component.children();
+        List<Component> maskedChildren = null;
+        if (!originalChildren.isEmpty()) {
+            maskedChildren = new ArrayList<>(originalChildren.size());
+            for (Component child : originalChildren) {
+                maskedChildren.add(maskRecursive(child, ctx));
+            }
+        }
+
+        if (component instanceof TextComponent text) {
+            TextComponent.Builder builder = Component.text();
+            if (maskedStyle != null) {
+                builder.style(maskedStyle);
+            }
+            appendMaskedText(builder, text.content(), ctx);
+            if (maskedChildren != null) {
+                for (Component child : maskedChildren) {
+                    builder.append(child);
+                }
+            }
+            return builder.build();
+        }
+
+        if (component instanceof TranslatableComponent translatable) {
+            TranslatableComponent.Builder builder = Component.translatable();
+            if (maskedStyle != null) {
+                builder.style(maskedStyle);
+            }
+            builder.key(translatable.key());
+            String fallback = translatable.fallback();
+            if (fallback != null) {
+                builder.fallback(fallback);
+            }
+            List<Component> args = new ArrayList<>();
+            for (var arg : translatable.arguments()) {
+                args.add(maskRecursive(arg.asComponent(), ctx));
+            }
+            builder.arguments(args);
+            if (maskedChildren != null) {
+                for (Component child : maskedChildren) {
+                    builder.append(child);
+                }
+            }
+            return builder.build();
+        }
+
+        Component result = component;
+        if (maskedStyle != null && maskedStyle != component.style()) {
+            result = result.style(maskedStyle);
+        }
+        if (maskedChildren != null) {
+            result = result.children(maskedChildren);
+        }
+        return result;
+    }
+
+    private Style maskStyle(Style style, MaskContext ctx) {
+        if (style == null) {
+            return null;
+        }
+        HoverEvent<?> hover = style.hoverEvent();
+        if (hover == null) {
+            return style;
+        }
+        HoverEvent<?> masked = maskHover(hover, ctx);
+        return masked == hover ? style : style.hoverEvent(masked);
+    }
+
+    private HoverEvent<?> maskHover(HoverEvent<?> hover, MaskContext ctx) {
+        if (hover == null) {
+            return null;
+        }
+        HoverEvent.Action<?> action = hover.action();
+        if (action == HoverEvent.Action.SHOW_TEXT) {
+            Object rawValue = hover.value();
+            if (rawValue instanceof Component value) {
+                Component masked = maskRecursive(value, ctx);
+                if (masked != value) {
+                    return HoverEvent.showText(masked);
+                }
+            }
+            return hover;
+        }
+        if (action == HoverEvent.Action.SHOW_ENTITY) {
+            Object rawValue = hover.value();
+            if (rawValue instanceof HoverEvent.ShowEntity show) {
+                UUID originalId = show.id();
+                UUID newId = originalId;
+                if (originalId != null) {
+                    FakeIdentity identity = identities.get(originalId);
+                    if (identity != null && ctx.contains(identity)) {
+                        newId = identity.fakeUuid();
+                    }
+                }
+                Component name = show.name();
+                Component maskedName = name == null ? null : maskRecursive(name, ctx);
+                if (Objects.equals(newId, originalId) && maskedName == name) {
+                    return hover;
+                }
+                return HoverEvent.showEntity(show.type(), newId, maskedName);
+            }
+        }
+        return hover;
+    }
+
+    private void appendMaskedText(TextComponent.Builder builder, String content, MaskContext ctx) {
+        if (content == null || content.isEmpty()) {
+            return;
+        }
+        if (ctx == null || ctx.pattern == null) {
+            builder.append(Component.text(content));
+            return;
+        }
+        Matcher matcher = ctx.pattern.matcher(content);
+        int last = 0;
+        boolean found = false;
+        while (matcher.find()) {
+            found = true;
+            if (matcher.start() > last) {
+                builder.append(Component.text(content.substring(last, matcher.start())));
+            }
+            String matched = matcher.group(1);
+            FakeIdentity identity = ctx.resolve(matched);
+            if (identity != null) {
+                builder.append(maskedComponent(identity));
+            } else {
+                builder.append(Component.text(matched));
+            }
+            last = matcher.end();
+        }
+        if (!found) {
+            builder.append(Component.text(content));
+        } else if (last < content.length()) {
+            builder.append(Component.text(content.substring(last)));
+        }
     }
 
     /** Permissão configurável de bypass (+ legado anarchytags.nick.ofuscado.view). */
@@ -467,6 +776,8 @@ public final class NickHideManager {
         boolean next = !nickLineEnabled.getOrDefault(id, true);
         nickLineEnabled.put(id, next);
         storage.writeNickLineEnabled(id, next);
+        NickHideMode currentMode = getMode(id);
+        fireStateChange(player, currentMode, !next, currentMode, next);
         scheduleOnOwner(player, () -> applyVisualState(player, true));
         return next;
     }
@@ -602,6 +913,7 @@ public final class NickHideManager {
     private void applyMode(Player player, NickHideMode mode) {
         UUID id = player.getUniqueId();
         NickHideMode previous = getMode(id);
+        boolean oldNickLine = isNickLineEnabled(id);
         boolean wasObfuscated = previous == NickHideMode.OBFUSCATED;
         FakeIdentity previousIdentity = null;
 
@@ -625,7 +937,28 @@ public final class NickHideManager {
         } else if (wasObfuscated) {
             refreshIdentityForViewers(player, previousIdentity, null);
         }
+        fireStateChange(player, previous, oldNickLine, mode, oldNickLine);
         scheduleOnOwner(player, () -> applyVisualState(player, true));
+    }
+
+    /** Dispara {@link NickHideStateChangeEvent} apenas quando o modo público realmente muda. */
+    private void fireStateChange(Player player, NickHideMode oldMode, boolean oldNickLine,
+                                 NickHideMode newMode, boolean newNickLine) {
+        if (player == null || !plugin.isEnabled()) {
+            return;
+        }
+        anarchy.minesky.tags.api.NickHideMode oldApi =
+                anarchy.minesky.tags.api.NickHideMode.fromInternal(oldMode, oldNickLine);
+        anarchy.minesky.tags.api.NickHideMode newApi =
+                anarchy.minesky.tags.api.NickHideMode.fromInternal(newMode, newNickLine);
+        if (oldApi == newApi) {
+            return;
+        }
+        try {
+            Bukkit.getPluginManager().callEvent(new NickHideStateChangeEvent(player, oldApi, newApi));
+        } catch (RuntimeException e) {
+            plugin.getLogger().warning("Falha ao disparar NickHideStateChangeEvent: " + e.getMessage());
+        }
     }
 
     /**

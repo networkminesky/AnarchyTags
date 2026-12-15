@@ -170,6 +170,9 @@ public class PlayerListener implements Listener {
         plugin.getScoreboardUpdateTask().forget(player);
         plugin.getScoreboardManager().remove(player);
         plugin.getNickHideManager().onQuit(player);
+        if (plugin.getNickHidePacketListener() != null) {
+            plugin.getNickHidePacketListener().clearPlayer(player.getUniqueId());
+        }
         VoiceChatBridge.clearPlayer(player.getUniqueId());
     }
 

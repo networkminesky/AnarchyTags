@@ -681,7 +681,11 @@ public class Nametag {
         NickHideMode hideMode = nickHide == null ? NickHideMode.OFF : nickHide.getMode(playerId);
         String playerToken = formatPlayerToken(viewerSnapshot, hideMode);
         if (hideMode == NickHideMode.OBFUSCATED) {
-            return playerToken;
+            boolean adminView = viewerSnapshot != null && viewerSnapshot.seeObfuscatedName();
+            boolean hideRank = plugin.config().getNickHideConfig().isHideRankOnObfuscated();
+            if (adminView || hideRank) {
+                return playerToken;
+            }
         }
 
         Player viewerPlayer = viewerSnapshot == null ? null : Bukkit.getPlayer(viewerSnapshot.playerId());

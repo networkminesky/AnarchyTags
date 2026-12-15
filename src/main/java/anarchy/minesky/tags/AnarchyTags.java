@@ -371,4 +371,8 @@ public final class AnarchyTags extends JavaPlugin {
     public NickHideManager getNickHideManager() {
         return nickHideManager;
     }
+
+    public NickHidePacketListener getNickHidePacketListener() {
+        return nickHidePacketListener;
+    }
 }

@@ -14,6 +14,7 @@ import anarchy.minesky.tags.utils.helpers.PlaceholderHelper;
 import com.github.retrooper.packetevents.protocol.player.User;
 import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.minimessage.MiniMessage;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 
@@ -251,6 +252,24 @@ public final class TabOrder {
 
     public String sortTeamFor(UUID playerId) {
         return playerId == null ? null : sortTeams.get(playerId);
+    }
+
+    /** Prefixo resolvido em cache para o target (MiniMessage), ou vazio. Thread-safe. */
+    public String cachedPrefixFor(UUID targetId) {
+        TeamEntry entry = targetId == null ? null : teamEntries.get(targetId);
+        if (entry == null || entry.prefix() == null) {
+            return "";
+        }
+        return MiniMessage.miniMessage().serialize(entry.prefix());
+    }
+
+    /** Sufixo resolvido em cache para o target (MiniMessage), ou vazio. Thread-safe. */
+    public String cachedSuffixFor(UUID targetId) {
+        TeamEntry entry = targetId == null ? null : teamEntries.get(targetId);
+        if (entry == null || entry.suffix() == null) {
+            return "";
+        }
+        return MiniMessage.miniMessage().serialize(entry.suffix());
     }
 
     /** Agenda um sync completo para o viewer (roda na região do viewer). */
@@ -564,10 +583,16 @@ public final class TabOrder {
         if (!config.isSortingEnabled()) {
             return uniqueSuffix(uuid, TEAM_MAX);
         }
+        NickHideManager nickHide = plugin.getNickHideManager();
+        String sortName = nickHide == null ? playerName : nickHide.sortNameFor(uuid, playerName);
+        // Com /escondernick ativo, ordena como o grupo default (peso 0) pelo fakeName.
+        boolean asDefault = nickHide != null
+                && nickHide.hasIdentity(uuid)
+                && plugin.config().getNickHideConfig().isTabSortAsDefault();
 
         StringBuilder team = new StringBuilder(TEAM_MAX);
         for (String type : config.getSortingTypes()) {
-            appendRule(uuid, playerName, type, team);
+            appendRule(uuid, sortName, type, team, asDefault);
         }
         while (team.length() < ORDER_WIDTH) {
             team.append('-');
@@ -598,7 +623,7 @@ public final class TabOrder {
         return padBase36(hash & Long.MAX_VALUE, length);
     }
 
-    private void appendRule(UUID uuid, String playerName, String raw, StringBuilder team) {
+    private void appendRule(UUID uuid, String playerName, String raw, StringBuilder team, boolean asDefault) {
         if (raw == null || raw.isBlank() || team.length() >= ORDER_WIDTH) {
             return;
         }
@@ -608,11 +633,11 @@ public final class TabOrder {
         switch (kind) {
             case "GROUPS" -> {
                 if (team.length() < 2) {
-                    team.append(encodeGroups(uuid, arg));
+                    team.append(encodeGroups(uuid, arg, asDefault));
                 }
             }
-            case "PLACEHOLDER_HIGH_TO_LOW" -> appendWeight(uuid, team, true);
-            case "PLACEHOLDER_LOW_TO_HIGH" -> appendWeight(uuid, team, false);
+            case "PLACEHOLDER_HIGH_TO_LOW" -> appendWeight(uuid, team, true, asDefault);
+            case "PLACEHOLDER_LOW_TO_HIGH" -> appendWeight(uuid, team, false, asDefault);
             case "PLACEHOLDER_A_TO_Z" -> appendName(playerName, team, true);
             case "PLACEHOLDER_Z_TO_A" -> appendName(playerName, team, false);
             default -> {
@@ -620,11 +645,11 @@ public final class TabOrder {
         }
     }
 
-    private void appendWeight(UUID uuid, StringBuilder team, boolean highFirst) {
+    private void appendWeight(UUID uuid, StringBuilder team, boolean highFirst, boolean asDefault) {
         if (team.length() >= WEIGHT_WIDTH) {
             return;
         }
-        String encoded = encodeNumber(uuid, highFirst);
+        String encoded = encodeNumber(uuid, highFirst, asDefault);
         int space = WEIGHT_WIDTH - team.length();
         team.append(encoded, 0, Math.min(space, encoded.length()));
     }
@@ -638,8 +663,8 @@ public final class TabOrder {
         team.append(fixedText(playerName, room, aToZ));
     }
 
-    private String encodeGroups(UUID uuid, String arg) {
-        String primary = LuckPermsHook.primaryGroup(uuid).toLowerCase(Locale.ROOT);
+    private String encodeGroups(UUID uuid, String arg, boolean asDefault) {
+        String primary = (asDefault ? "default" : LuckPermsHook.primaryGroup(uuid)).toLowerCase(Locale.ROOT);
         String[] groups = arg.split(",");
         int index = groups.length;
         if (!primary.isEmpty()) {
@@ -653,8 +678,8 @@ public final class TabOrder {
         return String.format("%02d", Math.min(index, 99));
     }
 
-    private String encodeNumber(UUID uuid, boolean highFirst) {
-        long value = LuckPermsHook.effectiveSortWeight(uuid);
+    private String encodeNumber(UUID uuid, boolean highFirst, boolean asDefault) {
+        long value = asDefault ? 0L : LuckPermsHook.effectiveSortWeight(uuid);
         long shifted = Math.clamp(value + 50_000L, 0L, 100_000L);
         if (highFirst) {
             shifted = 100_000L - shifted;

@@ -5,6 +5,7 @@ import anarchy.minesky.tags.nametags.NametagManager;
 import anarchy.minesky.tags.sorting.TabOrder;
 import com.github.retrooper.packetevents.event.PacketListenerAbstract;
 import com.github.retrooper.packetevents.event.PacketListenerPriority;
+import com.github.retrooper.packetevents.event.PacketReceiveEvent;
 import com.github.retrooper.packetevents.event.PacketSendEvent;
 import com.github.retrooper.packetevents.protocol.entity.type.EntityType;
 import com.github.retrooper.packetevents.protocol.entity.type.EntityTypes;
@@ -13,19 +14,31 @@ import com.github.retrooper.packetevents.protocol.player.GameMode;
 import com.github.retrooper.packetevents.protocol.player.TextureProperty;
 import com.github.retrooper.packetevents.protocol.player.User;
 import com.github.retrooper.packetevents.protocol.player.UserProfile;
+import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientTabComplete;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerDeathCombatEvent;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerDisguisedChat;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerPlayerInfoRemove;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerPlayerInfoUpdate;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerSpawnEntity;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerSpawnPlayer;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerSystemChatMessage;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerTabComplete;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerTeams;
+import net.kyori.adventure.text.Component;
 import org.bukkit.entity.Player;
 
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.EnumSet;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Interceptor de pacotes de saída: substitui a identidade real (GameProfile.name e UUID)
@@ -46,11 +59,35 @@ import java.util.UUID;
  */
 public final class NickHidePacketListener extends PacketListenerAbstract {
 
+    private static final int MAX_TAB_TOKENS = 16;
+
     private final AnarchyTags plugin;
+    /** viewerId -> transactionId -> último token digitado no TAB_COMPLETE. */
+    private final Map<UUID, LinkedHashMap<Integer, String>> lastTabTokens = new ConcurrentHashMap<>();
 
     public NickHidePacketListener(AnarchyTags plugin) {
         super(PacketListenerPriority.HIGH);
         this.plugin = plugin;
+    }
+
+    @Override
+    public void onPacketReceive(PacketReceiveEvent event) {
+        if (!plugin.isEnabled() || event.isCancelled()) {
+            return;
+        }
+        if (event.getPacketType() != PacketType.Play.Client.TAB_COMPLETE) {
+            return;
+        }
+        if (!(event.getPlayer() instanceof Player viewer)) {
+            return;
+        }
+        try {
+            WrapperPlayClientTabComplete wrapper = new WrapperPlayClientTabComplete(event);
+            int transactionId = wrapper.getTransactionId().orElse(0);
+            rememberTabToken(viewer.getUniqueId(), transactionId, lastToken(wrapper.getText()));
+        } catch (RuntimeException ignored) {
+            // Pacote malformado/versão diferente.
+        }
     }
 
     @Override
@@ -73,7 +110,93 @@ public final class NickHidePacketListener extends PacketListenerAbstract {
         if (nickHide.canBypass(viewer)) {
             return;
         }
+        if (event.getPacketType() == PacketType.Play.Server.TAB_COMPLETE) {
+            rewriteTabComplete(event, viewerId, nickHide);
+            return;
+        }
         PacketTypeCommonAdapter.handle(event, viewerId, nickHide);
+    }
+
+    /** Limpa o cache de tokens de tab-complete do viewer (chamado no quit). */
+    public void clearPlayer(UUID viewerId) {
+        if (viewerId != null) {
+            lastTabTokens.remove(viewerId);
+        }
+    }
+
+    private void rememberTabToken(UUID viewerId, int transactionId, String token) {
+        if (viewerId == null) {
+            return;
+        }
+        LinkedHashMap<Integer, String> tokens = lastTabTokens.computeIfAbsent(viewerId, id -> new LinkedHashMap<>());
+        synchronized (tokens) {
+            tokens.put(transactionId, token == null ? "" : token);
+            while (tokens.size() > MAX_TAB_TOKENS) {
+                var iterator = tokens.entrySet().iterator();
+                if (!iterator.hasNext()) {
+                    break;
+                }
+                iterator.next();
+                iterator.remove();
+            }
+        }
+    }
+
+    private String tabTokenFor(UUID viewerId, Integer transactionId) {
+        LinkedHashMap<Integer, String> tokens = lastTabTokens.get(viewerId);
+        if (tokens == null) {
+            return null;
+        }
+        synchronized (tokens) {
+            return tokens.get(transactionId == null ? 0 : transactionId);
+        }
+    }
+
+    private static String lastToken(String text) {
+        if (text == null) {
+            return "";
+        }
+        int lastSpace = text.lastIndexOf(' ');
+        return lastSpace < 0 ? text : text.substring(lastSpace + 1);
+    }
+
+    private void rewriteTabComplete(PacketSendEvent event, UUID viewerId, NickHideManager nickHide) {
+        WrapperPlayServerTabComplete wrapper = new WrapperPlayServerTabComplete(event);
+        List<WrapperPlayServerTabComplete.CommandMatch> matches = wrapper.getCommandMatches();
+        if (matches == null || matches.isEmpty()) {
+            return;
+        }
+        Integer transactionId = wrapper.getTransactionId().orElse(null);
+        String token = tabTokenFor(viewerId, transactionId);
+        String tokenLower = token == null ? "" : token.toLowerCase(Locale.ROOT);
+        List<WrapperPlayServerTabComplete.CommandMatch> rewritten = new ArrayList<>(matches.size());
+        Set<String> present = new HashSet<>();
+        boolean changed = false;
+        for (WrapperPlayServerTabComplete.CommandMatch match : matches) {
+            if (match == null) {
+                continue;
+            }
+            String suggestion = match.getText();
+            NickHideManager.FakeIdentity identity = nickHide.identityByRealNameIgnoreCase(suggestion);
+            if (identity == null || viewerId.equals(identity.realUuid())) {
+                rewritten.add(match);
+                if (suggestion != null) {
+                    present.add(suggestion.toLowerCase(Locale.ROOT));
+                }
+                continue;
+            }
+            changed = true;
+            String fakeName = identity.fakeName();
+            String fakeLower = fakeName.toLowerCase(Locale.ROOT);
+            boolean safeToAdd = tokenLower.isEmpty() || fakeLower.startsWith(tokenLower);
+            if (safeToAdd && present.add(fakeLower)) {
+                rewritten.add(new WrapperPlayServerTabComplete.CommandMatch(fakeName, null));
+            }
+        }
+        if (changed) {
+            wrapper.setCommandMatches(rewritten);
+            event.markForReEncode(true);
+        }
     }
 
     /**
@@ -132,7 +255,77 @@ public final class NickHidePacketListener extends PacketListenerAbstract {
                 rewriteSpawnPlayer(event, viewerId, nickHide);
             } else if (type == PacketType.Play.Server.TEAMS) {
                 rewriteTeams(event, viewerId, nickHide);
+            } else if (type == PacketType.Play.Server.SYSTEM_CHAT_MESSAGE) {
+                rewriteSystemChat(event, viewerId, nickHide);
+            } else if (type == PacketType.Play.Server.DISGUISED_CHAT) {
+                rewriteDisguisedChat(event, viewerId, nickHide);
+            } else if (type == PacketType.Play.Server.DEATH_COMBAT_EVENT) {
+                rewriteDeathCombat(event, viewerId, nickHide);
             }
+        }
+    }
+
+    /** Chat do servidor (mensagens de morte, join/quit, AnarchyCore, etc.) por viewer. */
+    private static void rewriteSystemChat(PacketSendEvent event, UUID viewerId, NickHideManager nickHide) {
+        WrapperPlayServerSystemChatMessage wrapper = new WrapperPlayServerSystemChatMessage(event);
+        Component original = wrapper.getMessage();
+        if (original == null) {
+            return;
+        }
+        Component masked = nickHide.maskHiddenNames(original, viewerId);
+        if (masked != null && !masked.equals(original)) {
+            wrapper.setMessage(masked);
+            event.markForReEncode(true);
+        }
+    }
+
+    /** Chat "disfarçado" (1.19+), incluindo o componente de formato do chat type. */
+    private static void rewriteDisguisedChat(PacketSendEvent event, UUID viewerId, NickHideManager nickHide) {
+        WrapperPlayServerDisguisedChat wrapper = new WrapperPlayServerDisguisedChat(event);
+        boolean changed = false;
+        Component message = wrapper.getMessage();
+        if (message != null) {
+            Component masked = nickHide.maskHiddenNames(message, viewerId);
+            if (masked != null && !masked.equals(message)) {
+                wrapper.setMessage(masked);
+                changed = true;
+            }
+        }
+        var bound = wrapper.getChatFormatting();
+        if (bound != null) {
+            Component name = bound.getName();
+            if (name != null) {
+                Component maskedName = nickHide.maskHiddenNames(name, viewerId);
+                if (maskedName != null && !maskedName.equals(name)) {
+                    bound.setName(maskedName);
+                    changed = true;
+                }
+            }
+            Component targetName = bound.getTargetName();
+            if (targetName != null) {
+                Component maskedTarget = nickHide.maskHiddenNames(targetName, viewerId);
+                if (maskedTarget != null && !maskedTarget.equals(targetName)) {
+                    bound.setTargetName(maskedTarget);
+                    changed = true;
+                }
+            }
+        }
+        if (changed) {
+            event.markForReEncode(true);
+        }
+    }
+
+    /** Mensagem exibida na tela de morte do jogador (PlayerCombatKill). */
+    private static void rewriteDeathCombat(PacketSendEvent event, UUID viewerId, NickHideManager nickHide) {
+        WrapperPlayServerDeathCombatEvent wrapper = new WrapperPlayServerDeathCombatEvent(event);
+        Component original = wrapper.getDeathMessage();
+        if (original == null) {
+            return;
+        }
+        Component masked = nickHide.maskHiddenNames(original, viewerId);
+        if (masked != null && !masked.equals(original)) {
+            wrapper.setDeathMessage(masked);
+            event.markForReEncode(true);
         }
     }
 

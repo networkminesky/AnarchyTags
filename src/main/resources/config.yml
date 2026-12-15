@@ -154,6 +154,12 @@ nick-hide:
   # Remove a property textures do GameProfile enviado a viewers sem bypass
   # (o Base64 da textura contém o profileName real).
   spoof-skin: true
+  # Ordena no Tab como o grupo default (peso 0) e alfabeticamente pelo nome falso
+  # enquanto o /escondernick estiver ativo (não herda peso de Dono/Admin/VIP).
+  tab-sort-as-default: true
+  # No modo ofuscado, oculta prefixo/ícone de cargo na nametag 3D para viewers sem bypass
+  # (mostra apenas §k<fakeName>).
+  hide-rank-on-obfuscated: true
   # Permissão de quem vê o nick real e não recebe identidade falsa.
   bypass-permission: "anarchycore.escondernick.bypass"
   # Permissão para ativar o próprio nick ofuscado (/escondernick).

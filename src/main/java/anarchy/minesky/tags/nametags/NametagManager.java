@@ -2,15 +2,20 @@ package anarchy.minesky.tags.nametags;
 
 import anarchy.minesky.tags.AnarchyTags;
 import anarchy.minesky.tags.api.AnarchyTagsAPI;
+import anarchy.minesky.tags.api.HiddenNickInfo;
 import anarchy.minesky.tags.api.NametagVisibilityFilter;
+import anarchy.minesky.tags.api.TagSnapshot;
 import anarchy.minesky.tags.config.NametagConfig;
+import anarchy.minesky.tags.nick.NickHideManager;
 import anarchy.minesky.tags.nick.NickHideMode;
 import anarchy.minesky.tags.region.RegionSnapshot;
 import anarchy.minesky.tags.region.RegionSnapshotStore;
 import anarchy.minesky.tags.sorting.TabOrder;
 import anarchy.minesky.tags.util.FoliaTasks;
 import anarchy.minesky.tags.utils.handlers.NametagHandler;
+import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
+import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -20,6 +25,7 @@ import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -587,5 +593,183 @@ public class NametagManager implements AnarchyTagsAPI {
     @Override
     public void reload() {
         AnarchyTags.getInstance().reloadPlugin();
+    }
+
+    // ------------------------------------------------------------------
+    // Nova API pública: identidade, mascaramento e snapshots (thread-safe)
+    // ------------------------------------------------------------------
+
+    @Override
+    public boolean isNickHidden(@Nullable UUID playerId) {
+        NickHideManager nickHide = plugin.getNickHideManager();
+        return nickHide != null && nickHide.identity(playerId) != null;
+    }
+
+    @Override
+    public @NotNull Optional<HiddenNickInfo> getHiddenNick(@Nullable UUID playerId) {
+        NickHideManager nickHide = plugin.getNickHideManager();
+        if (nickHide == null || playerId == null) {
+            return Optional.empty();
+        }
+        NickHideManager.FakeIdentity identity = nickHide.identity(playerId);
+        if (identity == null) {
+            return Optional.empty();
+        }
+        return Optional.of(new HiddenNickInfo(
+                identity.realUuid(),
+                identity.realName(),
+                identity.fakeUuid(),
+                identity.fakeName(),
+                getHideMode(playerId)
+        ));
+    }
+
+    @Override
+    public @NotNull Optional<UUID> resolveRealUuid(@Nullable UUID fakeOrRealUuid) {
+        NickHideManager nickHide = plugin.getNickHideManager();
+        if (nickHide == null || fakeOrRealUuid == null) {
+            return Optional.empty();
+        }
+        return Optional.ofNullable(nickHide.resolveRealUuid(fakeOrRealUuid));
+    }
+
+    @Override
+    public @NotNull Optional<UUID> resolveRealUuidByFakeName(@Nullable String fakeName) {
+        NickHideManager nickHide = plugin.getNickHideManager();
+        if (nickHide == null || fakeName == null) {
+            return Optional.empty();
+        }
+        return Optional.ofNullable(nickHide.resolveRealUuidByFakeName(fakeName));
+    }
+
+    @Override
+    public boolean isTagInvisible(@Nullable UUID playerId) {
+        NickHideManager nickHide = plugin.getNickHideManager();
+        return nickHide != null && nickHide.getMode(playerId) == NickHideMode.FULL_HIDDEN;
+    }
+
+    @Override
+    public @NotNull anarchy.minesky.tags.api.NickHideMode getHideMode(@Nullable UUID playerId) {
+        NickHideManager nickHide = plugin.getNickHideManager();
+        if (nickHide == null) {
+            return anarchy.minesky.tags.api.NickHideMode.NORMAL;
+        }
+        return anarchy.minesky.tags.api.NickHideMode.fromInternal(
+                nickHide.getMode(playerId), nickHide.isNickLineEnabled(playerId));
+    }
+
+    @Override
+    public boolean canBypassHiddenNick(@Nullable CommandSender viewer) {
+        if (viewer == null) {
+            return false;
+        }
+        NickHideManager nickHide = plugin.getNickHideManager();
+        if (viewer instanceof Player player) {
+            return nickHide != null && nickHide.canBypass(player);
+        }
+        String permission = plugin.config().getNickHideConfig().getBypassPermission();
+        if (permission != null && !permission.isBlank() && viewer.hasPermission(permission)) {
+            return true;
+        }
+        return !NickHideManager.PERM_OBFUSCATED_VIEW.equals(permission)
+                && viewer.hasPermission(NickHideManager.PERM_OBFUSCATED_VIEW);
+    }
+
+    @Override
+    public boolean canBypassHiddenNick(@Nullable UUID viewerId) {
+        if (viewerId == null) {
+            return false;
+        }
+        RegionSnapshot snapshot = snapshots.get(viewerId);
+        if (snapshot != null) {
+            return snapshot.seeObfuscatedName();
+        }
+        Player viewer = Bukkit.getPlayer(viewerId);
+        if (viewer == null) {
+            return false;
+        }
+        NickHideManager nickHide = plugin.getNickHideManager();
+        return nickHide != null && nickHide.canBypass(viewer);
+    }
+
+    @Override
+    public boolean shouldHideIdentity(@Nullable UUID viewerId, @Nullable UUID targetId) {
+        if (targetId == null) {
+            return false;
+        }
+        NickHideManager nickHide = plugin.getNickHideManager();
+        if (nickHide == null || nickHide.identity(targetId) == null) {
+            return false;
+        }
+        if (viewerId != null) {
+            if (viewerId.equals(targetId) || canBypassHiddenNick(viewerId)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    @Override
+    public @NotNull String getEffectiveName(@Nullable UUID viewerId, @Nullable UUID targetId,
+                                            @NotNull String realNameFallback) {
+        if (shouldHideIdentity(viewerId, targetId)) {
+            NickHideManager nickHide = plugin.getNickHideManager();
+            NickHideManager.FakeIdentity identity = nickHide == null ? null : nickHide.identity(targetId);
+            if (identity != null) {
+                return identity.fakeName();
+            }
+        }
+        return realNameFallback;
+    }
+
+    @Override
+    public @NotNull Component getEffectiveDisplayName(@Nullable UUID viewerId, @Nullable UUID targetId,
+                                                      @NotNull Component realDisplayFallback) {
+        if (shouldHideIdentity(viewerId, targetId)) {
+            Optional<HiddenNickInfo> hidden = getHiddenNick(targetId);
+            if (hidden.isPresent()) {
+                return hidden.get().obfuscatedComponent();
+            }
+        }
+        return realDisplayFallback;
+    }
+
+    @Override
+    public @Nullable Component maskHiddenNames(@Nullable Component component, @Nullable UUID viewerId) {
+        if (component == null) {
+            return null;
+        }
+        NickHideManager nickHide = plugin.getNickHideManager();
+        return nickHide == null ? component : nickHide.maskHiddenNames(component, viewerId);
+    }
+
+    @Override
+    public @Nullable String maskHiddenNames(@Nullable String text, @Nullable UUID viewerId) {
+        if (text == null) {
+            return null;
+        }
+        NickHideManager nickHide = plugin.getNickHideManager();
+        return nickHide == null ? text : nickHide.maskHiddenNames(text, viewerId);
+    }
+
+    @Override
+    public @NotNull Optional<TagSnapshot> getTagSnapshot(@Nullable UUID playerId) {
+        if (playerId == null) {
+            return Optional.empty();
+        }
+        NickHideManager nickHide = plugin.getNickHideManager();
+        anarchy.minesky.tags.api.NickHideMode hideMode = getHideMode(playerId);
+        boolean invisible = isTagInvisible(playerId);
+        boolean nickHidden = isNickHidden(playerId);
+        String fakeName = null;
+        if (nickHide != null) {
+            NickHideManager.FakeIdentity identity = nickHide.identity(playerId);
+            if (identity != null) {
+                fakeName = identity.fakeName();
+            }
+        }
+        String prefix = tabOrder == null ? "" : tabOrder.cachedPrefixFor(playerId);
+        String suffix = tabOrder == null ? "" : tabOrder.cachedSuffixFor(playerId);
+        return Optional.of(new TagSnapshot(playerId, hideMode, invisible, nickHidden, fakeName, prefix, suffix));
     }
 }
